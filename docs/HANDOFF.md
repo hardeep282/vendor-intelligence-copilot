@@ -41,8 +41,8 @@ Written: Tue 27 Oct 2026. Previous version (end of chat 7, Day 9 → Day 10) is 
 3. Share the case-study page with "anyone with the link".
 4. Record the demo (`docs/DEMO_SCRIPT.md`).
 5. ~~Real-key runs~~ done 2 Nov: orchestrator golden (11/11 planned, 10/11 verified, $0.48; then
-   3/3 after the last fix), model selection (8/8, reasoning 0.875), RAG quality (faithfulness
-   0.875, recall 1.000), eval gate (every layer passed up to the orchestrator layer, where API
+   3/3 after the last fix), model selection (8/8, reasoning 0.875), RAG quality (over the 16 answered
+   of 20 questions: faithfulness 0.875, context recall 1.000), eval gate (every layer passed up to the orchestrator layer, where API
    credit ran out). Optional: rerun `scripts/run_eval_gate.py` once with credit.
 6. Deploy (Day 2 guide). R8: AWS Free plan ends about 25 Dec 2026.
 7. Verify the Postgres checkpointer against a live Postgres (`infra/local/compose.yaml`).
