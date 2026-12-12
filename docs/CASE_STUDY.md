@@ -56,7 +56,9 @@ explicitly marked as not done:
 - **The whole multi-agent system, run for real:** on 11 multi-hop questions it planned the right
   specialists 11/11 and passed its own Verifier 10/11, for $0.48 in total (median 17 s a
   question). The one escalation was the system working: the Verifier refused an answer that
-  joined two facts the documents didn't connect.
+  joined two facts the documents didn't connect. In the same run the Guardian blocked one more
+  answer (oq-008), a vendor email drafted by default because of a bug that kept the planner's
+  settings from arriving; it was fixed the same day and passed on the rerun.
 - **Real retrieval quality:** recall@5 = 0.800, MRR = 0.662 on a hybrid BM25 + vector search
   with reciprocal rank fusion, measured against a labelled question set, not assumed.
 - **A SKU risk classifier validated on 10,495 real SKUs** after finding and fixing a genuine
