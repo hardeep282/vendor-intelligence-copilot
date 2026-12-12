@@ -94,7 +94,7 @@ privacy-leakage cases (23/23 passing, `tests/test_privacy_leakage_suite.py`).
 A sixth agent, a **Model Selection Agent** (propose → critique → revise data-science model
 choices with a critic checking assumptions per model family), was added beyond the base sprint
 scope (Addendum A1 to the build brief). Real run, 2 Nov 2026: right task type on 8/8 scenarios,
-an acceptable model family on 8/8, and reasoning judged grounded on 7/8 by a second model.
+an acceptable model family on 8/8, and reasoning judged grounded on 7/8 by a separate call to the same model.
 
 ## Results
 
@@ -120,7 +120,7 @@ explicitly marked as not done — nothing below is invented. Full detail: `docs/
 | Multi-agent orchestrator, 11 multi-hop questions (real API, 2 Nov 2026) | planned the right specialists 11/11, Verifier passed 10/11, ranking question named the right top vendors 1/1; **$0.48 total** (1.6-7.8 cents per question), median 17 s per question (10-52 s). The one escalation (freight) was correct: the answer invented a link the docs didn't support, and the fix was in the docs. In the same run the Guardian also blocked oq-008: a bug meant the planner's settings never arrived, so it drafted a vendor email by default; fixed the same day. A follow-up run of the 3 questions touched by the last fix: 3/3 verified, $0.14 |
 | Model Selection Agent (real API, 8 scenarios) | task type 8/8, model family 8/8, reasoning grounded 0.875 (and 0.750 in the gate run an hour later: the LLM judge's own run-to-run spread) |
 | RAG answer quality (real API, 20 questions) | over the 16 answered questions (4 abstained): context recall 1.000, faithfulness 0.875. All 4 abstentions and both unfaithful answers are lookups in the 10 **synthetic** vendor contracts; methodology and definition questions scored 1.0 |
-| CI eval gate | deterministic layer PASS in every environment (648 tests); `llm_judged` layer correctly SKIPs without a key rather than fabricating a pass; verified to also fail (exit 1) on an injected regression. Real run on my machine, 2 Nov 2026: text-to-SQL execution accuracy 0.913 (min 0.85), leakage-free 1.000, RAG faithfulness 0.889 / context recall 0.889, model selection 1.000 / 0.750 (min 0.75: on the line). The orchestrator layer didn't run: the API account ran out of credit mid-gate, so its numbers come from the separate run above |
+| CI eval gate | deterministic layer PASS in every environment (648 tests); `llm_judged` layer correctly SKIPs without a key rather than fabricating a pass; verified to also fail (exit 1) on an injected regression. Real run on my machine, 2 Nov 2026: text-to-SQL execution accuracy 0.913 (min 0.85), leakage-free 1.000, RAG faithfulness 0.889 / context recall 0.889 (answered questions only), model selection 1.000 / 0.750 (min 0.75: on the line). The orchestrator layer didn't run: the API account ran out of credit mid-gate, so its numbers come from the separate run above |
 
 **Cost per query:** one real end-to-end `InsightService` call cost **$0.01127** (7.31s, 1
 attempt). The fine-tuning benchmark's 180 held-out generations cost under $1 total. Every
