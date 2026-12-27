@@ -46,7 +46,7 @@ I built a multi-agent system where the architecture itself is the guardrail, not
 Nothing below is a projection — it's a real number from a real run, or explicitly marked as
 explicitly marked as not done:
 
-- **648 automated tests passing, 0 failing.**
+- **724 automated tests passing, 0 failing.**
 - **23/23 on a privacy red team** — 15 data-leakage attack patterns plus 8 SQL-injection
   attempts (UNION into uncatalogued tables, file reads via table functions, unbounded
   denial-of-service joins), all correctly blocked or escalated.
@@ -54,11 +54,12 @@ explicitly marked as not done:
   (averaging a margin percentage instead of weighting it, a join that silently fans out and
   inflates a total) before it ever reaches a user — 0 false positives across 33 real queries.
 - **The whole multi-agent system, run for real:** on 11 multi-hop questions it planned the right
-  specialists 11/11 and passed its own Verifier 10/11, for $0.48 in total (median 17 s a
-  question). The one escalation was the system working: the Verifier refused an answer that
-  joined two facts the documents didn't connect. In the same run the Guardian blocked one more
-  answer (oq-008), a vendor email drafted by default because of a bug that kept the planner's
-  settings from arriving; it was fixed the same day and passed on the rerun.
+  specialists 11/11 and passed its own Verifier 11/11, for $0.47 in total (27 Dec 2026; median
+  19 s of work a question, all steps added up). One of the 11 answers was then blocked by the
+  Guardian, as designed: a vendor email that would have quoted one of our internal figures. In
+  the first run (2 Nov 2026) it was 10/11: the Verifier refused an answer that joined two facts
+  the documents didn't connect, and a bug that kept the planner's settings from arriving was
+  found and fixed the same day.
 - **Real retrieval quality:** recall@5 = 0.800, MRR = 0.662 on a hybrid BM25 + vector search
   with reciprocal rank fusion, measured against a labelled question set, not assumed.
 - **A SKU risk classifier validated on 10,495 real SKUs** after finding and fixing a genuine

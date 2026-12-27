@@ -96,7 +96,10 @@ class AgentResult(BaseModel):
     findings: str
     evidence: list[str] = Field(default_factory=list)
     confidence: Literal["high", "medium", "low"] = "medium"
+    # Something is missing or went wrong. A result with a gap is "partial".
     gaps: list[str] = Field(default_factory=list)
+    # How the result was built (e.g. which table was used). Not a doubt about it (27 Dec 2026).
+    assumptions: list[str] = Field(default_factory=list)
     data_classes: list[DataClass] = Field(default_factory=list)
     cost_usd: float = 0.0
     latency_s: float = 0.0

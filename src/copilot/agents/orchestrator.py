@@ -121,7 +121,7 @@ from copilot.agents.contracts import AgentBudget, AgentName, AgentResult, TaskSp
 from copilot.agents.run_spend import RunSpend
 from copilot.guardrails.audit_log import log_approval, log_decision
 from copilot.guardrails.canary import canary_line
-from copilot.guardrails.guardian import Guardian, GuardianVerdict
+from copilot.guardrails.guardian import Guardian, GuardianVerdict, needs_approval
 from copilot.guardrails.input_gate import GateVerdict as InputGateVerdict
 from copilot.guardrails.input_gate import InputGate
 from copilot.guardrails.policy import Role
@@ -256,6 +256,22 @@ class DraftAnswer(BaseModel):
     conflicts_noted: list[str] = Field(default_factory=list)
 
 
+def _findings_block(results: list[AgentResult]) -> str:
+    """The specialists' notes as the writer and the Verifier both see them. Gaps (something is
+    missing) and assumptions (how the query was built) are labelled separately."""
+
+    def line(r: AgentResult) -> str:
+        text = f"[{r.task_id}] {r.agent} (status={r.status}, confidence={r.confidence}): "
+        text += r.findings
+        if r.gaps:
+            text += f" | gaps: {'; '.join(r.gaps)}"
+        if r.assumptions:
+            text += f" | assumptions: {'; '.join(r.assumptions)}"
+        return text
+
+    return "\n".join(line(r) for r in results) or "(no specialists were needed for this question)"
+
+
 class PendingReview(BaseModel):
     """Day 8, ADR-006 question 2: set on `OrchestratorResult` whenever the Guardian's outcome is
     ESCALATE, so a caller (the `/ask` API, the UI) can render a visible "pending review" status
@@ -281,6 +297,17 @@ class VerifierVerdict(BaseModel):
     @property
     def passed(self) -> bool:
         return self.grounded and self.citations_ok and self.sufficient and not self.contradictions
+
+
+#: The writer's notes carry a label per task: "[t0] data_analyst ...". It may only use them in
+#: `cited_tasks`, but a real answer on 27 Dec 2026 said "the documented policy (t1)". The prompt
+#: now forbids it, and this removes the ones that slip through.
+_TASK_LABEL = re.compile(r"\s*[(\[]\s*t\d+(?:\s*(?:,|/|&|and)\s*t\d+)*\s*[)\]]")
+
+
+def without_task_labels(answer: str) -> str:
+    """Take "(t0)", "[t1]" and "(t0, t1)" out of an answer. Nothing else changes."""
+    return _TASK_LABEL.sub("", answer)
 
 
 #: Shown instead of an Action draft when no approver can ever review it (see
@@ -468,6 +495,7 @@ class _State(TypedDict):
     total_cost_usd: float
     total_latency_s: float
     llm_calls: int
+    requested_by: str | None  # who asked (an API key's id), so nobody can approve their own draft
 
 
 class Orchestrator:
@@ -551,6 +579,7 @@ class Orchestrator:
         role: Role,
         thread_id: str | None = None,
         *,
+        requested_by: str | None = None,
         on_spend: Callable[[float], object] | None = None,
     ) -> Generator[StreamEvent]:
         """Day 8 step 3: the same run `answer()` does, but yielding a `StreamEvent` as each
@@ -565,6 +594,9 @@ class Orchestrator:
         event, whether the run finished normally, was blocked at the input gate before "plan"
         ever ran, or paused inside "approval_gate" awaiting a human (see `StreamEvent`'s own
         docstring for what each carries).
+
+        `requested_by` is who asked (the API passes the id of the caller's key, never the key). It
+        is saved with a paused draft, so that `resume_approval` can refuse the same person.
 
         `on_spend` is called with every cost that is recorded for this question: once with the
         total when it ends, and again only if a specialist that ran past its time limit reports a
@@ -603,6 +635,7 @@ class Orchestrator:
             "total_cost_usd": 0.0,
             "total_latency_s": 0.0,
             "llm_calls": 0,
+            "requested_by": requested_by,
         }
         config: dict[str, Any] = {}
         if self._checkpointer is not None:
@@ -716,6 +749,7 @@ class Orchestrator:
         decision: Literal["approve", "edit", "reject"],
         *,
         approver_role: Role,
+        approver_id: str | None = None,
         edited_answer: str | None = None,
     ) -> OrchestratorResult:
         """Day 7 step 5: the only way a paused Action-draft approval gate is ever resumed.
@@ -727,6 +761,13 @@ class Orchestrator:
         would be too late to stop an unauthorized resume from happening at all. A caller who
         doesn't hold `thread_id` has no way to resume anything; one who does but isn't an
         approver/admin is stopped right here, before touching the paused thread's state.
+
+        **Nobody approves their own draft** (27 Dec 2026). Until then an approver could ask for an
+        email and release it alone. `approver_id` is compared with the `requested_by` saved with
+        the draft. Rejecting your own draft is fine, because it only stops something. If we know
+        who asked but not who is approving, the answer is no. If we don't know who asked (a script,
+        or a draft saved before this rule), there is nothing to compare, and the log says so.
+        The ids belong to API keys: one person with two keys counts as two.
         """
         if approver_role not in ("approver", "admin"):
             raise PermissionError(
@@ -743,10 +784,27 @@ class Orchestrator:
                 "resume_approval requires an Orchestrator built with checkpoint_path set"
             )
         config: dict[str, Any] = {"configurable": {"thread_id": thread_id}}
+        requested_by = self._graph.get_state(config).values.get("requested_by")
+        if (
+            decision != "reject"
+            and requested_by is not None
+            and approver_id in (None, requested_by)
+        ):
+            raise PermissionError(
+                "The person who asked for this draft can't approve it. Someone else with the "
+                "approver or admin role has to do that. You can still reject it."
+            )
         final_state = cast(
             "_State",
             self._graph.invoke(
-                Command(resume={"decision": decision, "edited_answer": edited_answer}),
+                Command(
+                    resume={
+                        "decision": decision,
+                        "edited_answer": edited_answer,
+                        "approver_role": approver_role,
+                        "approver_id": approver_id,
+                    }
+                ),
                 config=config,
             ),
         )
@@ -955,14 +1013,7 @@ class Orchestrator:
 
     def _draft(self, state: _State, runtime: Runtime[RunSpend]) -> dict[str, object]:
         results = state["results"]
-        findings_block = (
-            "\n".join(
-                f"[{r.task_id}] {r.agent} (status={r.status}, confidence={r.confidence}): "
-                f"{r.findings}" + (f" | gaps: {'; '.join(r.gaps)}" if r.gaps else "")
-                for r in results
-            )
-            or "(no specialists were needed for this question)"
-        )
+        findings_block = _findings_block(results)
 
         # Only present on a redraft (loop back from _revise_draft); on the first pass the
         # specialists haven't been second-guessed yet, so the prompt gets a plain default line
@@ -1023,14 +1074,7 @@ class Orchestrator:
             raise RuntimeError("verify invoked with no draft")
 
         results = state["results"]
-        findings_block = (
-            "\n".join(
-                f"[{r.task_id}] {r.agent} (status={r.status}, confidence={r.confidence}): "
-                f"{r.findings}" + (f" | gaps: {'; '.join(r.gaps)}" if r.gaps else "")
-                for r in results
-            )
-            or "(no specialists were needed for this question)"
-        )
+        findings_block = _findings_block(results)
 
         prompt = load_prompt("orchestrator_verify")
         system = prompt.render_system(
@@ -1129,7 +1173,7 @@ class Orchestrator:
             role=state["role"],
             plan=state["plan"],
             results=results,
-            answer=draft.answer,
+            answer=without_task_labels(draft.answer),
             conflicts_noted=draft.conflicts_noted,
             verified=bool(verdict is not None and verdict.passed),
             verify_attempts=state["verify_attempt"],
@@ -1182,9 +1226,10 @@ class Orchestrator:
         """Pure routing function (no LLM call, no state mutation, mirrors
         `_route_after_verify`): decides whether this run needs the human approval gate at all.
 
-        Two reasons route straight to `END`: (a) no Action draft in this run's results --
-        `run_action` is the only specialist that drafts an outbound renegotiation email/reorder
-        recommendation, so nothing else needs a human's sign-off before being shown; (b) the
+        Two reasons route straight to `END`: (a) nothing in this run needs a sign-off, see
+        `copilot.guardrails.guardian.needs_approval`: no Action draft, and the answer isn't written
+        as a message either (until 27 Dec 2026 only the first half was checked, so an email the
+        drafting step wrote by itself skipped the human); (b) the
         Guardian already BLOCKed or ESCALATEd -- that draft isn't "awaiting approval", it's
         already been handled, and `answer` is already the Guardian's safe generic message.
 
@@ -1202,7 +1247,7 @@ class Orchestrator:
             return END
         if result.guardian_verdict.outcome not in ("allow", "redact"):
             return END
-        if not any(r.agent == "action" for r in result.results):
+        if not needs_approval(result):
             return END
         if self._checkpointer is None:
             return "withhold_action"
@@ -1225,11 +1270,12 @@ class Orchestrator:
                 "approval_decision": "withheld",
             }
         )
-        # `role` here is the requester's role: nobody approved anything, so there is no
-        # approver role to record. The "withheld" decision makes that unambiguous in the log.
         log_approval(
             question=held.question,
-            role=held.role,
+            approver_role=None,  # nobody approved or rejected anything
+            approver_id=None,
+            requester_role=held.role,
+            requester_id=state.get("requested_by"),
             decision="withheld",
             final_answer=held.answer or "",
         )
@@ -1268,7 +1314,20 @@ class Orchestrator:
                 "reason_codes": verdict.reason_codes if verdict else [],
             }
         )
-        decision = decision_payload.get("decision") if isinstance(decision_payload, dict) else None
+        # Until 27 Dec 2026 the log stored the requester's role as if it were the approver's.
+        payload: dict[str, Any] = decision_payload if isinstance(decision_payload, dict) else {}
+        decision = payload.get("decision")
+
+        def log_as(decision: str, final_answer: str | None) -> None:
+            log_approval(
+                question=result.question,
+                approver_role=payload.get("approver_role"),
+                approver_id=payload.get("approver_id"),
+                requester_role=result.role,
+                requester_id=state.get("requested_by"),
+                decision=decision,
+                final_answer=final_answer or "",
+            )
 
         if decision == "reject":
             updated = result.model_copy(
@@ -1277,20 +1336,11 @@ class Orchestrator:
                     "approval_decision": "rejected",
                 }
             )
-            log_approval(
-                question=updated.question,
-                role=updated.role,
-                decision="rejected",
-                final_answer=updated.answer or "",
-            )
+            log_as("rejected", updated.answer)
             return {"result": updated}
 
         if decision == "edit":
-            edited_text = (
-                decision_payload.get("edited_answer") or result.answer
-                if isinstance(decision_payload, dict)
-                else result.answer
-            )
+            edited_text = payload.get("edited_answer") or result.answer
             edited_result = result.model_copy(update={"answer": edited_text})
             new_verdict = self._guardian.review(edited_result)
             # Same ADR-006-question-2 join-key logic as `_guardian_node` above: an approver's
@@ -1316,24 +1366,14 @@ class Orchestrator:
                     "pending_review": new_pending_review,
                 }
             )
-            log_approval(
-                question=updated.question,
-                role=updated.role,
-                decision="edited",
-                final_answer=updated.answer or "",
-            )
+            log_as("edited", updated.answer)
             return {"result": updated}
 
         # Anything else (including the expected "approve") keeps the Guardian's safe_answer
         # as-is -- approving means "send what the Guardian already allowed/redacted", not a
         # fresh draft.
         updated = result.model_copy(update={"approval_decision": "approved"})
-        log_approval(
-            question=updated.question,
-            role=updated.role,
-            decision="approved",
-            final_answer=updated.answer or "",
-        )
+        log_as("approved", updated.answer)
         return {"result": updated}
 
 

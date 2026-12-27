@@ -52,7 +52,8 @@
 
     <div id="approval-panel" class="sub-panel" hidden>
       <h3>Approval needed (Guardian flagged an Action draft)</h3>
-      <p class="hint">Requires an <code>approver</code> or <code>admin</code> API key.</p>
+      <p class="hint">Requires an <code>approver</code> or <code>admin</code> API key, and not the
+        key that asked the question: nobody approves their own draft.</p>
       <textarea id="edited-answer" rows="3" placeholder="optional edited answer text"></textarea>
       <div class="row">
         <button id="approve-btn" class="ok">Approve</button>

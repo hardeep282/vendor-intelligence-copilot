@@ -198,7 +198,10 @@ def run_data_analyst(
     if ordering:
         shown = min(len(row_preview), len(result.rows))
         findings += f"\n{ordering}. The first {shown} of {len(result.rows)} rows are shown above."
-    gaps = list(result.assumptions)
+    # 27 Dec 2026: only what is really missing is a gap. Until then every assumption was one, so
+    # a complete result was called "partial" and the answer told the reader to double-check a
+    # correct figure.
+    gaps = list(result.left_out)
     if ranking_gap:
         gaps.append(ranking_gap)
     if cut_off:
@@ -211,6 +214,7 @@ def run_data_analyst(
         findings=findings,
         evidence=[result.sql],
         gaps=gaps,
+        assumptions=result.assumptions,
         confidence="high" if result.self_corrections == 0 else "medium",
         data_classes=data_classes,
         cost_usd=result.total_cost_usd,

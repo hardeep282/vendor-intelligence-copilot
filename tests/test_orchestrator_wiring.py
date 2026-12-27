@@ -43,6 +43,7 @@ def test_data_analyst_executor_calls_through_to_the_sql_service() -> None:
         rows=[{"x": 1}],
         truncated=False,
         assumptions=[],
+        left_out=[],
         self_corrections=0,
         total_cost_usd=0.001,
         total_latency_s=0.1,
