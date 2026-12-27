@@ -3136,8 +3136,8 @@ renames it, the helper falls back to the counts seen so far, and the real-SDK te
 **Checked:** 16 new tests in `tests/test_llm_failures.py`, 15 of which fail on the old code (the
 other pins down behaviour that must not change). Four run the real SDK over a pretend network,
 because the usual fakes skip the step where a bad reply is rejected. Without the snapshot: 606
-passed, 58 skipped (590 and 58 before). ruff and mypy strict clean; the eval gate's free layer
-passes. **Not checked:** a real paid run. A normal question takes the same path as before, but the
+passed, 58 skipped (590 and 58 before). ruff and mypy strict clean. (This entry first said the
+eval gate's free layer passes. That run proved nothing: see point 4 of the next entry.) **Not checked:** a real paid run. A normal question takes the same path as before, but the
 11 golden questions have not been re-run on this change.
 
 **Still not counted:** replies lost to a network error halfway (the usage never arrives), and the
@@ -3148,3 +3148,59 @@ the Guardian blocks or holds the answer) and a correction to R12 (the specialist
 shorten the wait: with a 0.5 s limit and a 3 s job, the wait was 3.00 s).
 
 **On your machine:** `uv run pytest -q` should say 664 passed with the snapshot built.
+
+## 2026-12-27 (later) · Held answers stop leaking, the time limit is real, and closed pages are paid for
+
+**Covered:** the two open findings above (R16, R12) and the gap noted in deploy step 1.3c, after the
+go-ahead. A fourth problem turned up while checking the work.
+
+**1. What reaches the browser (R16).** `/ask` and `/ask/approve` used to send the orchestrator's whole
+internal result. Now they send a `PublicResult` (`copilot.api.public`), a separate model that lists what
+may go out:
+- The specialists' notes go out only when the Guardian's outcome is `allow` and no draft is waiting for a
+  person. Otherwise the page shows which specialists ran, their status, and one line saying why.
+- The Guardian reads only the *answer*, so notes shown beside an allowed answer had never been checked.
+  They now go through the same text checks (`Guardian.clean_text`).
+- A withheld draft was still inside `guardian_verdict.safe_answer`, and the check details could name the
+  restricted table they had found. Only the outcome and reason codes go out now.
+- The generated SQL is "confidential" in `policies/disclosure.yaml`, but viewers received it as evidence.
+  They no longer do.
+- An approver still sees the draft text (they have to read it to decide), but not the notes behind it.
+
+**2. The time limit (R12).** `_run_specialist` now closes its thread pool without waiting. Python can't stop
+the thread, so a slow specialist finishes in the background. Its answer is ignored and its cost is counted.
+
+**3. Money when nobody waits for the answer (part of 1.3c).** Each paid step reports its cost to a `RunSpend`
+(`copilot.agents.run_spend`) as soon as it is known. It is recorded once when the question ends, however it
+ends: a normal answer, a failed step, a bug, or a closed page. The same total goes to the role's cap and to
+the user's own budget. Closing the page also stops the work: no further step starts. The spend file has a
+lock now, because two questions ending together could lose one cost.
+
+**4. The eval gate could pass without running a test.** It only looked for lines starting with "FAILED". When
+the tests couldn't start at all, there were none, and it printed PASS. It now also needs a sensible exit code,
+and it reads "ERROR" lines. The `checks` job on GitHub was never affected, because it uses the exit code.
+
+**Worth knowing:** the first version of point 3 relied on Python closing the inner stream by itself. A test
+that hangs up halfway showed that it sometimes didn't, so every stream is now closed explicitly.
+
+**Checked:** 30 new tests: 14 in `tests/test_public_result.py`, 9 in `tests/test_time_and_spend.py` and 7 in
+`tests/test_eval_gate_checks.py`. Of these, 26 fail on the old code (a few only because the old code has no
+`on_spend`); the other 4 pin down behaviour that must not change. Also by hand, with pretend Claude replies:
+a real server and a client that hangs up after two progress messages recorded $0.0000 before and $0.0304
+after, which is the full bill. The real page in a browser shows no notes under a held answer. Without the
+snapshot: 636 passed, 58 skipped. ruff and mypy strict clean. **Not checked:** a real paid run.
+
+**Still open:** the MCP tool `ask_vendor_question` returns its generated SQL to a viewer (RAID R17). It runs
+only on the laptop and isn't part of the deploy. The rest of step 1.3c (one log line per question, real
+response time, tokens per agent) isn't built.
+
+**One of the new tests failed on the laptop, and the test was wrong, not the code.** The first run there
+said 692 passed, 1 failed: `test_the_late_specialist_is_still_paid_for` expected 0.0012 and got 0.0112. The
+test gave the late specialist half a second and assumed the rest of the question would be quicker. There it
+wasn't, so the late cost ($0.01) was already part of the question's total ($0.0112) instead of arriving
+after it. Both orders are correct, and the role's daily total is $0.0112 either way. Making every pretend
+Claude reply 0.4 seconds slower gives the same failure. The timing tests now wait for a signal from the
+test instead of a number of seconds, and each order has a test of its own. They pass with those slower
+replies too, and still fail when the fix is taken out.
+
+**On your machine:** `uv run pytest -q` should say 694 passed with the snapshot built.

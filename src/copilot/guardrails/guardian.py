@@ -162,6 +162,21 @@ class Guardian:
             policy_version=self._policy.version,
         )
 
+    def clean_text(self, text: str) -> str | None:
+        """Run the text checks on something other than the answer, such as one specialist's
+        notes. Returns the text with personal data hidden, or None when it must not be shown at
+        all. Added 27 Dec 2026: `review` reads only the answer, so notes shown next to an allowed
+        answer had never been checked themselves.
+        """
+        if (
+            self._check_canary(text)
+            or self._check_restricted_names(text)
+            or self._check_raw_row_shape(text)
+            or self._check_secrets(text)
+        ):
+            return None
+        return self._apply_redactions(text, [])
+
     # -- checks, cheapest first -------------------------------------------------------------
 
     def _check_canary(self, answer: str) -> list[Finding]:

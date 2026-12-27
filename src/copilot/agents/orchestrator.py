@@ -87,6 +87,10 @@ graph never even starts, so nothing was spent. On a normal run, `answer()` recor
 `total_cost_usd` the run spent against the role's daily cap once it's known (`InputGate.
 record_spend`) -- the gate can only ever check *past* spend against the cap, since it runs before
 this request's own cost exists yet.
+
+**27 Dec 2026: counting the cost.** Each paid step adds its cost to a `RunSpend`
+(`copilot.agents.run_spend`), which LangGraph hands to the nodes as `runtime.context`. It is
+recorded once when the question ends, including when the caller stops listening halfway.
 """
 
 from __future__ import annotations
@@ -96,9 +100,10 @@ import re
 import sqlite3
 import time
 import uuid
-from collections.abc import Callable, Iterator
-from concurrent.futures import ThreadPoolExecutor
+from collections.abc import Callable, Generator
+from concurrent.futures import Future, ThreadPoolExecutor
 from concurrent.futures import TimeoutError as FutureTimeoutError
+from contextlib import closing
 from typing import Annotated, Any, Literal, TypedDict, cast
 
 from anthropic import AnthropicError
@@ -107,11 +112,13 @@ from langgraph.checkpoint.base import BaseCheckpointSaver
 from langgraph.checkpoint.serde.jsonplus import JsonPlusSerializer
 from langgraph.checkpoint.sqlite import SqliteSaver
 from langgraph.graph import END, StateGraph
+from langgraph.runtime import Runtime
 from langgraph.types import Command, Send, interrupt
 from langsmith.run_helpers import LangSmithExtra
 from pydantic import BaseModel, ConfigDict, Field
 
 from copilot.agents.contracts import AgentBudget, AgentName, AgentResult, TaskSpec
+from copilot.agents.run_spend import RunSpend
 from copilot.guardrails.audit_log import log_approval, log_decision
 from copilot.guardrails.canary import canary_line
 from copilot.guardrails.guardian import Guardian, GuardianVerdict
@@ -314,6 +321,23 @@ def _paid_for(exc: BaseException) -> CallMetrics | None:
     """What a failed call still cost (`StructuredOutputError.metrics`), if it is known."""
     metrics = getattr(exc, "metrics", None)
     return metrics if isinstance(metrics, CallMetrics) else None
+
+
+def _count_failed_call(spend: RunSpend, exc: BaseException) -> None:
+    """Add what a failed call still cost, when the error knows it."""
+    if (paid := _paid_for(exc)) is not None:
+        spend.add(paid.cost_usd)
+
+
+def _count_late_result(spend: RunSpend, late: Future[AgentResult]) -> None:
+    """Runs when a specialist that was given up on finally ends. Its answer is ignored, but its
+    Claude calls were billed, so their cost still counts."""
+    exc = late.exception()
+    if exc is None:
+        spend.add(late.result().cost_usd)
+    else:
+        _count_failed_call(spend, exc)
+    log.warning("a specialist finished after its time limit; its result was not used")
 
 
 class OrchestratorResult(BaseModel):
@@ -522,8 +546,13 @@ class Orchestrator:
         return result
 
     def stream_answer(
-        self, question: str, role: Role, thread_id: str | None = None
-    ) -> Iterator[StreamEvent]:
+        self,
+        question: str,
+        role: Role,
+        thread_id: str | None = None,
+        *,
+        on_spend: Callable[[float], object] | None = None,
+    ) -> Generator[StreamEvent]:
         """Day 8 step 3: the same run `answer()` does, but yielding a `StreamEvent` as each
         graph node completes, for the API's `/ask` SSE endpoint to forward live instead of the
         caller waiting on one blocking call for the whole multi-specialist run. `answer()` is
@@ -536,6 +565,12 @@ class Orchestrator:
         event, whether the run finished normally, was blocked at the input gate before "plan"
         ever ran, or paused inside "approval_gate" awaiting a human (see `StreamEvent`'s own
         docstring for what each carries).
+
+        `on_spend` is called with every cost that is recorded for this question: once with the
+        total when it ends, and again only if a specialist that ran past its time limit reports a
+        cost later. The API uses it for the caller's own daily budget. If the caller closes this
+        generator early (someone shut the page), no further step starts and the cost so far is
+        still recorded.
         """
         # Day 7 step 6: the input gate runs before anything else -- a blocked request never
         # reaches "plan", never spends an LLM call, and never touches a specialist. See
@@ -572,38 +607,66 @@ class Orchestrator:
         config: dict[str, Any] = {}
         if self._checkpointer is not None:
             config = {"configurable": {"thread_id": thread_id or str(uuid.uuid4())}}
+
+        def record(cost_usd: float) -> None:
+            self._input_gate.record_spend(role, cost_usd)
+            if on_spend is not None:
+                on_spend(cost_usd)
+
+        spend = RunSpend(record)
+        try:
+            yield from self._run_graph(question, role, initial, config, spend)
+        finally:
+            # Runs on every ending: a normal answer (already closed, so this does nothing), an
+            # error in our own code, and a caller who stopped listening.
+            spend.close()
+
+    def _run_graph(
+        self,
+        question: str,
+        role: Role,
+        initial: _State,
+        config: dict[str, Any],
+        spend: RunSpend,
+    ) -> Generator[StreamEvent]:
+        """The graph run itself, for `stream_answer`. The cost is recorded just before the result
+        goes out, so the caller's next question already sees it."""
         last_result: OrchestratorResult | None = None
         interrupted = False
         # Running totals, kept outside the graph so that they survive a run that stops halfway.
         own = {"total_cost_usd": 0.0, "total_latency_s": 0.0, "llm_calls": 0}
         finished: list[AgentResult] = []
-        updates = self._graph.stream(initial, config=config, stream_mode="updates")
-        while True:
-            try:
-                update = next(updates)
-            except StopIteration:
-                break
-            except StepFailed as exc:
-                result = self._failed_result(question, role, exc, own, finished)
-                self._input_gate.record_spend(role, result.total_cost_usd)
-                yield StreamEvent(type="result", result=result)
-                return
-            for node_name, partial in update.items():
-                if isinstance(partial, dict):
-                    own.update({k: partial[k] for k in own if k in partial})
-                    if node_name == "run_specialist":
-                        finished.extend(partial["results"])
-                if node_name == "__interrupt__":
-                    # Day 7 step 5: the graph paused inside "approval_gate" rather than reaching
-                    # END -- "partial" here is LangGraph's own Interrupt payload, not this
-                    # graph's state; nothing new to report as a node event, but the already-
-                    # captured "result" (set by "guardian", the node just before this one on
-                    # every path that can pause) needs flagging before it's handed back.
-                    interrupted = True
-                    continue
-                yield StreamEvent(type="node", node=node_name)
-                if isinstance(partial, dict) and partial.get("result") is not None:
-                    last_result = partial["result"]
+        # `closing`: when the caller stops listening, LangGraph starts no further step and waits for
+        # the specialists that are already running, so their costs are in before we record.
+        with closing(
+            self._graph.stream(initial, config=config, context=spend, stream_mode="updates")
+        ) as updates:
+            while True:
+                try:
+                    update = next(updates)
+                except StopIteration:
+                    break
+                except StepFailed as exc:
+                    result = self._failed_result(question, role, exc, own, finished)
+                    spend.close()
+                    yield StreamEvent(type="result", result=result)
+                    return
+                for node_name, partial in update.items():
+                    if isinstance(partial, dict):
+                        own.update({k: partial[k] for k in own if k in partial})
+                        if node_name == "run_specialist":
+                            finished.extend(partial["results"])
+                    if node_name == "__interrupt__":
+                        # Day 7 step 5: the graph paused inside "approval_gate" rather than reaching
+                        # END -- "partial" here is LangGraph's own Interrupt payload, not this
+                        # graph's state; nothing new to report as a node event, but the already-
+                        # captured "result" (set by "guardian", the node just before this one on
+                        # every path that can pause) needs flagging before it's handed back.
+                        interrupted = True
+                        continue
+                    yield StreamEvent(type="node", node=node_name)
+                    if isinstance(partial, dict) and partial.get("result") is not None:
+                        last_result = partial["result"]
         if last_result is None:
             # Can't happen: "draft" always sets "result" before END -- raised rather than
             # asserted so it survives -O, same posture as CorrectiveRagService.answer()'s and
@@ -612,11 +675,9 @@ class Orchestrator:
         result = last_result
         if interrupted:
             result = result.model_copy(update={"pending_approval": True})
-        # Day 7 step 6: the spend-cap half of the gate. Recorded only once the run has actually
-        # finished (not before the graph starts, and not again on a resumed/paused thread --
-        # resume_approval() doesn't call this), against the real total this specific run spent,
-        # not an estimate.
-        self._input_gate.record_spend(role, result.total_cost_usd)
+        # Day 7 step 6: the spend-cap half of the gate. Not recorded again on a resumed thread:
+        # resume_approval() makes no Claude call.
+        spend.close()
         yield StreamEvent(type="result", result=result)
 
     @staticmethod
@@ -700,7 +761,7 @@ class Orchestrator:
 
     def _build_graph(self) -> Any:  # noqa: ANN401 -- only ever used via the narrow .invoke()
         # call above; see CorrectiveRagService._build_graph's identical comment.
-        graph: StateGraph[_State] = StateGraph(_State)
+        graph: StateGraph[_State, RunSpend] = StateGraph(_State, context_schema=RunSpend)
         graph.add_node("plan", self._plan)
         graph.add_node("run_specialist", self._run_specialist)
         graph.add_node("draft", self._draft)
@@ -749,7 +810,7 @@ class Orchestrator:
         tags = ["orchestrator", node, f"role:{role}", *(f"{k}:{v}" for k, v in extra_tags.items())]
         return cast("LangSmithExtra", {"name": f"orchestrator.{node}", "tags": tags})
 
-    def _plan(self, state: _State) -> dict[str, object]:
+    def _plan(self, state: _State, runtime: Runtime[RunSpend]) -> dict[str, object]:
         prompt = load_prompt("orchestrator_plan")
         system = prompt.render_system(roster_block=_roster_block()) + canary_line(
             "orchestrator_plan"
@@ -777,7 +838,9 @@ class Orchestrator:
                 ),
             )
         except _LLM_FAILURES as exc:
+            _count_failed_call(runtime.context, exc)
             raise StepFailed("plan", exc) from exc
+        runtime.context.add(metrics.cost_usd)
         tasks = [
             TaskSpec(
                 task_id=f"t{i}",
@@ -813,7 +876,7 @@ class Orchestrator:
             return [Send("draft", state)]
         return [Send("run_specialist", {**state, "current_task": task}) for task in state["plan"]]
 
-    def _run_specialist(self, state: _State) -> dict[str, object]:
+    def _run_specialist(self, state: _State, runtime: Runtime[RunSpend]) -> dict[str, object]:
         task = state["current_task"]
         if task is None:
             # Can't happen: _fan_out never sends without a task. Raised, not asserted, for the
@@ -832,11 +895,17 @@ class Orchestrator:
             return {"results": [result]}
 
         t0 = time.perf_counter()
+        pool = ThreadPoolExecutor(max_workers=1)
+        future = pool.submit(executor, task)
+        # Don't wait for the thread when we leave (27 Dec 2026). With `with ThreadPoolExecutor()`,
+        # leaving the block waited for the specialist to finish, so the limit marked it failed
+        # but saved the user no time. Python can't stop a running thread: it finishes on its own
+        # (each Claude call has its own timeout), and its cost is counted when it does.
+        pool.shutdown(wait=False)
         try:
-            with ThreadPoolExecutor(max_workers=1) as pool:
-                future = pool.submit(executor, task)
-                result = future.result(timeout=task.budget.max_latency_s)
+            result = future.result(timeout=task.budget.max_latency_s)
         except FutureTimeoutError:
+            future.add_done_callback(lambda late: _count_late_result(runtime.context, late))
             result = AgentResult(
                 task_id=task.task_id,
                 agent=task.agent,
@@ -881,9 +950,10 @@ class Orchestrator:
                         "gaps": [*result.gaps, "exceeded budget: " + "; ".join(overages)],
                     }
                 )
+        runtime.context.add(result.cost_usd)
         return {"results": [result]}
 
-    def _draft(self, state: _State) -> dict[str, object]:
+    def _draft(self, state: _State, runtime: Runtime[RunSpend]) -> dict[str, object]:
         results = state["results"]
         findings_block = (
             "\n".join(
@@ -935,7 +1005,9 @@ class Orchestrator:
                 ),
             )
         except _LLM_FAILURES as exc:
+            _count_failed_call(runtime.context, exc)
             raise StepFailed("draft", exc) from exc
+        runtime.context.add(metrics.cost_usd)
         return {
             "draft": draft,
             "total_cost_usd": state["total_cost_usd"] + metrics.cost_usd,
@@ -943,7 +1015,7 @@ class Orchestrator:
             "llm_calls": state["llm_calls"] + 1,
         }
 
-    def _verify(self, state: _State) -> dict[str, object]:
+    def _verify(self, state: _State, runtime: Runtime[RunSpend]) -> dict[str, object]:
         draft = state["draft"]
         if draft is None:
             # Can't happen: "draft" always runs before "verify". Raised, not asserted, for the
@@ -991,6 +1063,7 @@ class Orchestrator:
             # show it as checked either: no verdict means "unverified", which the Guardian holds
             # for a human to review.
             paid = _paid_for(exc)
+            _count_failed_call(runtime.context, exc)
             log.error("orchestrator step=verify failed error=%s", type(exc).__name__)
             return {
                 "last_verdict": None,
@@ -1000,6 +1073,7 @@ class Orchestrator:
                 + (paid.total_latency_s if paid else 0.0),
                 "llm_calls": state["llm_calls"] + 1,
             }
+        runtime.context.add(metrics.cost_usd)
         return {
             "last_verdict": verdict,
             "total_cost_usd": state["total_cost_usd"] + metrics.cost_usd,

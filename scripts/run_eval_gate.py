@@ -132,12 +132,16 @@ class _CostTrackingLLMClient:
 
 def _run_deterministic_checks() -> bool:
     """Runs the full pytest suite as a subprocess (the same command a developer runs by hand),
-    parses its own short failure summary (`-rf`) rather than pytest's exit code alone, so a
-    failure entirely within `_KNOWN_MISSING_DATA_FAILURES` doesn't fail the gate.
+    parses its own short summary (`-rfE`: failures and errors) rather than pytest's exit code
+    alone, so a failure entirely within `_KNOWN_MISSING_DATA_FAILURES` doesn't fail the gate.
+
+    The exit code still has to make sense (27 Dec 2026). Before that, only "FAILED" lines
+    counted, so tests that never started, or a test file that couldn't be imported, left no such
+    line and the gate said PASS.
     """
     print("=== Deterministic checks: uv run pytest -q ===")
     proc = subprocess.run(
-        ["uv", "run", "pytest", "-q", "--tb=line", "-rf"],  # noqa: S603, S607 -- fixed argv
+        ["uv", "run", "pytest", "-q", "--tb=line", "-rfE"],  # noqa: S603, S607 -- fixed argv
         cwd=REPO_ROOT,
         capture_output=True,
         text=True,
@@ -147,15 +151,24 @@ def _run_deterministic_checks() -> bool:
     if proc.stderr.strip():
         print(proc.stderr[-2000:], file=sys.stderr)
     failing = {
-        line.removeprefix("FAILED ").split(" - ", 1)[0].strip()
+        line.split(" ", 1)[1].split(" - ", 1)[0].strip()
         for line in proc.stdout.splitlines()
-        if line.startswith("FAILED ")
+        if line.startswith(("FAILED ", "ERROR "))
     }
     unexpected = failing - _KNOWN_MISSING_DATA_FAILURES
     if unexpected:
         print(
             f"\nGATE FAILED: {len(unexpected)} unexpected test failure(s), not in the known "
             f"missing-local-data set:\n  " + "\n  ".join(sorted(unexpected)),
+            file=sys.stderr,
+        )
+        return False
+    # pytest: 0 = all passed, 1 = some failed. Anything else, or a 1 with no failure named, means
+    # the tests didn't run properly, and "no failures seen" says nothing.
+    if proc.returncode != 0 and not (proc.returncode == 1 and failing):
+        print(
+            f"\nGATE FAILED: the tests did not run properly (exit code {proc.returncode}). "
+            "The messages above say why.",
             file=sys.stderr,
         )
         return False

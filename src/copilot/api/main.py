@@ -5,25 +5,28 @@ Purpose : Day 2 walking skeleton (/health, /version) plus Day 8's real endpoints
           human's self-service invite-code -> API-key exchange).
 Inputs  : settings from the environment (.env locally); in prod, secrets from SSM at start-up.
 Outputs : JSON responses for /health, /version, /auth/redeem; a `text/event-stream` SSE body
-          for /ask (one `copilot.agents.orchestrator.StreamEvent` per server-sent event).
+          for /ask (one `copilot.api.public.PublicEvent` per server-sent event). Nothing leaves
+          here as the orchestrator's own result: `copilot.api.public` decides what may go out.
 Run     : uv run uvicorn copilot.api.main:app --reload
 """
 
 from __future__ import annotations
 
 import logging
-from collections.abc import AsyncIterator, Iterator
+from collections.abc import AsyncIterator, Generator
 from contextlib import asynccontextmanager
 from importlib.metadata import version as package_version
 from pathlib import Path
 from typing import Literal
 
+import anyio
 from fastapi import Depends, FastAPI, HTTPException
+from fastapi.concurrency import iterate_in_threadpool, run_in_threadpool
 from fastapi.responses import FileResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from copilot.agents.orchestrator import Orchestrator, OrchestratorResult
+from copilot.agents.orchestrator import Orchestrator
 from copilot.api.auth import AuthStore, InvalidCredential, Principal
 from copilot.api.dependencies import (
     enforce_rate_limits,
@@ -33,6 +36,7 @@ from copilot.api.dependencies import (
     require_any_role,
     require_role,
 )
+from copilot.api.public import PublicResult, public_event, public_result
 from copilot.api.rate_limit import DailyBudgetTracker
 from copilot.guardrails.policy import Role
 from copilot.secrets import load_into_environ
@@ -122,7 +126,7 @@ def _sse_lines(
     *,
     key_id: str,
     budget: DailyBudgetTracker,
-) -> Iterator[str]:
+) -> Generator[str]:
     """One `data: <json>\\n\\n` line per `StreamEvent` -- the plain SSE wire format (see
     https://html.spec.whatwg.org/multipage/server-sent-events.html), no extra library needed
     for a stream this simple. `event: <type>` precedes each `data:` line so a client (or
@@ -130,17 +134,43 @@ def _sse_lines(
     first; `copilot.agents.orchestrator.StreamEvent`'s own docstring lists what `node`/`result`
     events each carry.
 
-    Also where this caller's per-identity daily budget (A2 §1.6) actually accrues: the run's
-    real `total_cost_usd` isn't known until the trailing `type="result"` event, so it's recorded
-    here, the moment that event is in hand, against `key_id` -- `enforce_rate_limits` only ever
-    checks *past* spend against the cap (same "the gate can't know this request's own cost
-    before it exists" limitation `InputGate`'s own per-role spend check has), so this is the
-    other half: making sure there is a "past" for the *next* request to see.
+    Each event goes through `public_event` first, which leaves out anything the Guardian didn't
+    allow (27 Dec 2026).
+
+    Also where this caller's per-identity daily budget (A2 §1.6) actually accrues, through
+    `on_spend`: `enforce_rate_limits` only ever checks *past* spend against the cap (same "the
+    gate can't know this request's own cost before it exists" limitation `InputGate`'s own
+    per-role spend check has), so this is the other half: making sure there is a "past" for the
+    *next* request to see. The orchestrator calls `on_spend` however the run ends, so closing the
+    page halfway doesn't make a question free (27 Dec 2026; before that it did).
     """
-    for event in orchestrator.stream_answer(question, role=role, thread_id=thread_id):
-        if event.type == "result" and event.result is not None:
-            budget.record(key_id, event.result.total_cost_usd)
-        yield f"event: {event.type}\ndata: {event.model_dump_json()}\n\n"
+    events = orchestrator.stream_answer(
+        question,
+        role=role,
+        thread_id=thread_id,
+        on_spend=lambda cost_usd: budget.record(key_id, cost_usd),
+    )
+    try:
+        for event in events:
+            yield f"event: {event.type}\ndata: {public_event(event).model_dump_json()}\n\n"
+    finally:
+        events.close()
+
+
+async def _stream(lines: Generator[str]) -> AsyncIterator[str]:
+    """Send `lines`, and always close them, also when the person closes the page halfway.
+
+    Closing is what makes the orchestrator stop and record the cost so far. It can take a while,
+    because a specialist that is already running has to finish first, so it happens in a worker
+    thread, where it can't hold up other people's requests. `shield` lets it finish although this
+    request itself is already cancelled.
+    """
+    try:
+        async for line in iterate_in_threadpool(lines):
+            yield line
+    finally:
+        with anyio.CancelScope(shield=True):
+            await run_in_threadpool(lines.close)
 
 
 @app.post("/ask")
@@ -163,17 +193,15 @@ def ask(
     `copilot.agents.orchestrator.PendingReview`'s own docstring covers what a caller does with
     that `review_id`.
     """
-    return StreamingResponse(
-        _sse_lines(
-            orchestrator,
-            body.question,
-            principal.role,
-            body.thread_id,
-            key_id=principal.key_id,
-            budget=budget,
-        ),
-        media_type="text/event-stream",
+    lines = _sse_lines(
+        orchestrator,
+        body.question,
+        principal.role,
+        body.thread_id,
+        key_id=principal.key_id,
+        budget=budget,
     )
+    return StreamingResponse(_stream(lines), media_type="text/event-stream")
 
 
 class ApprovalRequest(BaseModel):
@@ -189,12 +217,12 @@ class ApprovalRequest(BaseModel):
 require_approver_role = require_role("approver", "admin")
 
 
-@app.post("/ask/approve", response_model=OrchestratorResult)
+@app.post("/ask/approve", response_model=PublicResult)
 def approve(
     body: ApprovalRequest,
     principal: Principal = Depends(require_approver_role),
     orchestrator: Orchestrator = Depends(get_orchestrator),
-) -> OrchestratorResult:
+) -> PublicResult:
     """Day 8 step 7 (UI): the one HTTP way to resume a run `/ask` paused at the approval gate
     (`OrchestratorResult.pending_approval=True` on that run's final `StreamEvent`) -- a thin
     wrapper over `Orchestrator.resume_approval`, which does the actual role check and
@@ -204,12 +232,13 @@ def approve(
     belt-and-suspenders, not the primary guard.
     """
     try:
-        return orchestrator.resume_approval(
+        result = orchestrator.resume_approval(
             body.thread_id,
             body.decision,
             approver_role=principal.role,
             edited_answer=body.edited_answer,
         )
+        return public_result(result)
     except PermissionError as exc:
         raise HTTPException(status_code=403, detail=str(exc)) from exc
     except RuntimeError as exc:
