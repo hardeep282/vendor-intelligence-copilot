@@ -33,6 +33,7 @@ from __future__ import annotations
 
 import json
 import re
+import threading
 import time
 from pathlib import Path
 from typing import Literal
@@ -45,6 +46,11 @@ from copilot.settings import REPO_ROOT, get_settings
 GateOutcome = Literal["allow", "block"]
 
 DEFAULT_SPEND_LOG_PATH = REPO_ROOT / "data" / "spend" / "daily_spend.json"
+
+#: Adding a cost means "read the file, add, write the file". Two questions ending at the same
+#: moment could both read the old total, and one cost would be lost (27 Dec 2026). One lock for
+#: the whole process is enough here, because the app runs as a single process.
+_SPEND_FILE_LOCK = threading.Lock()
 
 # Blunt, common injection phrasings -- not exhaustive (that's the classifier this step cuts),
 # but free and catches the phrasing an actual careless/adversarial user types most often.
@@ -177,11 +183,12 @@ class SpendTracker:
         reason: a spend-tracking write failure must not itself crash a request that already ran.
         """
         try:
-            self._path.parent.mkdir(parents=True, exist_ok=True)
-            data = self._load()
-            today = data.setdefault(self._today_key(), {})
-            today[role] = today.get(role, 0.0) + cost_usd
-            self._path.write_text(json.dumps(data), encoding="utf-8")
+            with _SPEND_FILE_LOCK:
+                self._path.parent.mkdir(parents=True, exist_ok=True)
+                data = self._load()
+                today = data.setdefault(self._today_key(), {})
+                today[role] = today.get(role, 0.0) + cost_usd
+                self._path.write_text(json.dumps(data), encoding="utf-8")
         except OSError:
             return False
         return True

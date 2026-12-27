@@ -143,6 +143,14 @@ function renderCitations(result) {
     box.innerHTML = '<p class="hint">No specialist results on this run.</p>';
     return;
   }
+  // 27 Dec 2026: the server sends the notes only for an answer the Guardian allowed. Otherwise it
+  // sends the reason, and we show just which specialists ran.
+  if (result.notes_hidden) {
+    const hint = document.createElement("p");
+    hint.className = "hint";
+    hint.textContent = result.notes_hidden;
+    box.appendChild(hint);
+  }
   for (const r of result.results) {
     const div = document.createElement("div");
     div.className = "citation";
@@ -151,7 +159,7 @@ function renderCitations(result) {
       <div><span class="agent-name">${escapeHtml(r.agent)}</span>
         <span class="status-text">(${escapeHtml(r.status)}, confidence: ${escapeHtml(r.confidence)})</span>
       </div>
-      <div>${escapeHtml(r.findings)}</div>
+      ${r.findings ? `<div>${escapeHtml(r.findings)}</div>` : ""}
       ${evidence ? `<ul class="evidence">${evidence}</ul>` : ""}
     `;
     box.appendChild(div);

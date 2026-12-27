@@ -320,6 +320,10 @@ recorded trace is masked (PII/secrets redacted, a Restricted-table mention hides
 payload) before anything reaches LangSmith, with no change needed at any call site elsewhere
 in the codebase. See that module's own entry for why a plain function here, not a
 `Client(anonymizer=...)`, was the right call.
+27 Dec 2026: `structured()`'s metrics cover every reply it paid for, including ones rejected for
+not fitting the form (`CallMetrics.rejected_cost_usd` is the wasted part); when it gives up,
+`StructuredOutputError.metrics` carries the total. `_usage_of_rejected_reply` reads the token count
+the SDK hasn't delivered yet at the moment it rejects a reply.
 Day 8, Addendum A2 §1.1 "reliability layer": a new `_with_fallback()` wraps every `complete()`/
 `structured()` call — if the primary model's own `_retrying()` budget (4 attempts) is fully
 exhausted on a retryable error, and a different `fallback_model` is configured (constructor arg,
@@ -442,7 +446,8 @@ suite (zero real LLM calls anywhere in it) failing on any failure *not* in the s
 `_KNOWN_MISSING_DATA_FAILURES` set -- this repo's licence rule means a fixed, documented set of
 tests always fails in any environment without the local, never-committed snapshot, this
 project's own GitHub Actions run included, and that's expected, not a regression. On top of
-that, an `llm_judged` layer (thresholds in `evals/thresholds.yaml`: text-to-SQL execution
+that (and, since 27 Dec 2026, the run itself must have worked: a test run that never started used to
+count as a pass), an `llm_judged` layer (thresholds in `evals/thresholds.yaml`: text-to-SQL execution
 accuracy/leakage-free rate, RAG faithfulness/context recall, Model Selection task-type-correct/
 reasoning-grounded, Orchestrator plan-coverage/verified-rate) runs only when a real
 `ANTHROPIC_API_KEY` *and* the real snapshot/Chroma index are both present -- never true in this
@@ -511,8 +516,9 @@ streamed over SSE). `_sse_lines()` turns each `copilot.agents.orchestrator.Strea
 rather than pulling in `sse-starlette`, since this project's whole stream is "one JSON object
 per typed event," nothing a small helper and Starlette's own `StreamingResponse` don't already
 cover. It's also where the caller's per-identity daily budget (A2 §1.6) actually accrues:
-the run's real `total_cost_usd` isn't known until the trailing `result` event, so it's recorded
-there, not before.
+through the `on_spend` function it hands to `stream_answer`. **27 Dec 2026:** every result goes through
+`copilot.api.public` first, so nothing the Guardian didn't allow leaves here, and `_stream()` closes the
+run in a worker thread when someone closes the page halfway, which stops the work and records the cost.
 **Day 8 step 7: `POST /ask/approve` and the UI.** `/ask/approve` is the one HTTP way to resume a
 run `/ask` paused at the approval gate -- a thin wrapper over `Orchestrator.resume_approval`,
 gated by its own `require_role("approver", "admin")` dependency (`require_approver_role`, a
@@ -531,6 +537,16 @@ body for `/ask`; the static UI for `/` and `/static/*`.
 **Talks to:** `copilot.api.auth`/`dependencies`/`rate_limit`; `copilot.agents.orchestrator`
 (`Orchestrator`, `OrchestratorResult`, `StreamEvent`); `copilot.secrets` (SSM at start-up,
 unchanged from Day 2); `starlette.staticfiles` (the UI's own files).
+
+### `src/copilot/api/public.py` -- `PublicResult` *(27 Dec 2026)*
+Decides what the browser may receive (RAID R16). `public_result()` copies the allowed fields of an
+`OrchestratorResult` into a `PublicResult`. The specialists' notes go in only when the Guardian's outcome
+is `allow` and no draft is waiting for a person; each note then passes `Guardian.clean_text`. Generated
+SQL goes only to roles that may see confidential data, and a failed specialist's error text never goes
+out. It lists what may leave rather than what must stay, so a new internal field stays private until
+somebody adds it here. Fixed rules, no LLM call.
+**Takes in:** an `OrchestratorResult` or `StreamEvent`. **Gives out:** a `PublicResult` or `PublicEvent`.
+**Talks to:** `copilot.agents.orchestrator`, `copilot.guardrails.guardian`, `copilot.guardrails.policy`.
 
 ### `src/copilot/api/dependencies.py` *(day: 8, isNew: true)*
 Everything `/ask`/`/auth/redeem` inject via `Depends()`: `get_auth_store`/`get_user_rate_
@@ -964,7 +980,23 @@ The Action specialist's one prompt. System prompt states the vendor-facing audie
 allowed for a `reorder_recommendation`) as an instruction to the model -- real enforcement is
 the Guardian (Day 7), not this prompt; `run_action()`'s `gaps` says so explicitly.
 
+### `src/copilot/agents/run_spend.py` -- `RunSpend` *(27 Dec 2026)*
+Counts what one question costs, however it ends. The orchestrator makes one per question and LangGraph
+hands it to each node as `runtime.context`; every paid step calls `add()` as soon as its cost is known.
+`close()` records the total once. A cost that arrives later, from a specialist that ran past its time
+limit, is recorded on its own. Plain Python, safe to call from several threads.
+**Takes in:** a function that records a cost in USD. **Gives out:** calls to that function.
+**Talks to:** `copilot.agents.orchestrator`, which passes it `InputGate.record_spend` and the API's
+`on_spend`.
+
 ### `src/copilot/agents/orchestrator.py` -- `Orchestrator` *(day: 6, isNew: true)*
+**27 Dec 2026, when one of its own Claude calls fails for good:** `_plan` and `_draft` raise
+`StepFailed`, which `stream_answer` turns into one normal result with a fixed message
+(`FAILED_MESSAGE`, no findings in it); `_verify` lets the draft continue as unverified, so the
+Guardian holds it. Either way the money spent is recorded, and `OrchestratorResult.failed_step`/
+`error_type` say what happened. Only `AnthropicError` and `LLMCallError` are handled; anything else
+still raises. Later the same day: `_run_specialist` stops waiting at the time limit instead of only
+marking the result, and costs go through `RunSpend`, so a question nobody waited for is still paid for.
 Typed plan -> `Send` fan-out -> join -> draft -> verify -> (finalize | revise_draft -> draft...),
 compiled as a LangGraph graph (C3/C7). `_plan` (one LLM call, `OrchestratorPlan`/`PlannedTask`)
 turns the user's question into a list of specialist tasks; `_fan_out` is a *routing function*,
@@ -1440,6 +1472,11 @@ streamed answer, a 429; then the CI jobs and the eval gate's pass marks, read fr
 One test file per module above, named `test_<module>.py` — not documented individually here since
 they mirror the module list exactly. `tests/fakes/anthropic_fakes.py` is a fake Anthropic SDK used
 so `test_llm_client.py` and others can test retry/repair/caching logic without a real API key.
+`tests/test_llm_failures.py` (27 Dec 2026) covers failed and rejected Claude calls across the
+client, the orchestrator, the API stream and the eval gate; its cost tests run the real SDK over a
+pretend network (`httpx2.MockTransport`). Three more from the same day: `tests/test_public_result.py`
+(looks for a marker word in the whole response body), `tests/test_time_and_spend.py` (the time limit, and
+a browser that hangs up halfway) and `tests/test_eval_gate_checks.py` (the gate can't pass when no test ran).
 `tests/conftest.py` (Day 7 step 6) is an autouse fixture that points every test's default
 `InputGate` spend tracking at a throwaway `tmp_path` file instead of the real repo path --
 without it, every orchestrator test that builds a plain `Orchestrator(...)` with no explicit
