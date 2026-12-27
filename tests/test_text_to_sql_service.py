@@ -154,7 +154,8 @@ def test_a_viewer_never_sees_a_vendor_below_k_and_is_told_so(con, policy, rules)
 
     assert result.rows == []
     assert "MeetsMinK" in (result.sql or "")
-    assert any("fewer than 5 products are left out" in a for a in result.assumptions)
+    assert any("fewer than 5 products are left out" in a for a in result.left_out)
+    assert result.assumptions == []
 
 
 def test_a_viewer_total_covers_only_vendors_meeting_k(con, policy, rules) -> None:  # noqa: ANN001
@@ -165,4 +166,4 @@ def test_a_viewer_total_covers_only_vendors_meeting_k(con, policy, rules) -> Non
 
     assert viewer.rows == [{"total": 1000000.0}]
     assert analyst.rows == [{"total": 1004000.0}]
-    assert analyst.assumptions == []
+    assert analyst.left_out == []

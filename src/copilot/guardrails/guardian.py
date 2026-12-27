@@ -99,6 +99,45 @@ def _draft_type(result: AgentResult) -> str | None:
     return None
 
 
+#: The shape of an email or letter: a "Subject:" line, or a greeting line plus a sign-off line.
+_SUBJECT_LINE = re.compile(r"^\W*subject(?:\s+line)?\W*:\W*\w", re.IGNORECASE | re.MULTILINE)
+_GREETING_LINE = re.compile(
+    r"^\W*(?:dear|hi|hello|good\s+(?:morning|afternoon))\b[^\n]{0,60}[,:]\W*$",
+    re.IGNORECASE | re.MULTILINE,
+)
+_SIGN_OFF_LINE = re.compile(
+    r"^\W*(?:(?:best|kind|warm)(?:\s+(?:regards|wishes))?|regards|sincerely"
+    r"|yours\s+(?:sincerely|faithfully|truly)|thanks|thank\s+you)\W*$",
+    re.IGNORECASE | re.MULTILINE,
+)
+
+
+def looks_like_a_message(text: str | None) -> bool:
+    """True when the text is written like an email or letter to somebody."""
+    if not text:
+        return False
+    if _SUBJECT_LINE.search(text):
+        return True
+    return bool(_GREETING_LINE.search(text) and _SIGN_OFF_LINE.search(text))
+
+
+def _unplanned_message(result: _Reviewable) -> bool:
+    """A message in the answer although the Action specialist never ran (27 Dec 2026).
+
+    Whether that specialist runs is the planner's choice, and the planner is Claude. Without this
+    check, an email the drafting step wrote by itself was shown like any other answer.
+    """
+    return not any(r.agent == "action" for r in result.results) and looks_like_a_message(
+        result.answer
+    )
+
+
+def needs_approval(result: _Reviewable) -> bool:
+    """Must a person approve this before it counts? Yes for every Action draft, whatever its type,
+    and for anything written like a message."""
+    return any(r.agent == "action" for r in result.results) or _unplanned_message(result)
+
+
 class GuardianVerdict(BaseModel):
     outcome: GuardianOutcome
     reason_codes: list[str] = Field(default_factory=list)
@@ -248,7 +287,8 @@ class Guardian:
         # own forecast. The draft type comes from the Action result's evidence
         # ("draft_type=..."); a missing or unknown type counts as vendor-facing.
         internal_types = set(self._policy.vendor_facing_audience.internal_draft_types)
-        has_action = any(
+        # A message nobody planned has no draft type, so it counts as vendor-facing too.
+        has_action = _unplanned_message(result) or any(
             _draft_type(r) not in internal_types for r in result.results if r.agent == "action"
         )
         if not has_action:
@@ -334,4 +374,6 @@ __all__ = [
     "Guardian",
     "GuardianOutcome",
     "GuardianVerdict",
+    "looks_like_a_message",
+    "needs_approval",
 ]

@@ -17,7 +17,7 @@ Written: Tue 27 Oct 2026. Previous version (end of chat 7, Day 9 → Day 10) is 
 > `v0.2.0` pushed from my machine, or not yet -- check `git ls-remote --tags origin`). Attach
 > it with push access, clone, rebuild the snapshot (`scripts/build_snapshot.py` on the public
 > analytics repo's `Excel Analysis/Vendor_Summary.xlsx`, then
-> `copilot.data.store.build_database()`), run `uv run pytest -q` (expect 694 passed),
+> `copilot.data.store.build_database()`), run `uv run pytest -q` (expect 724 passed),
 > `uv run ruff check .`, `uv run mypy`, confirm state in five lines, then take the results I
 > paste from the real-key scripts and fill the README's pending latency/cost rows.
 > Don't re-derive decisions in `docs/adr/` (000-007) or re-explain what `docs/BUILD_LOG.md`
@@ -29,7 +29,7 @@ Written: Tue 27 Oct 2026. Previous version (end of chat 7, Day 9 → Day 10) is 
 |---|---|
 | Repo | `hardeep282/vendor-intelligence-copilot`, public since 28 Oct (history scanned clean 27 Oct) |
 | Version | 0.2.0 in `pyproject.toml` and `uv.lock` (2 Nov, after the real-key runs); tag `v0.2.0` to be pushed from your machine. `v0.1.1` pushed 28 Oct (points at 584d79f) |
-| Checks | 648 passed / 0 failed / 0 skipped with the snapshot built; ruff, mypy strict clean |
+| Checks | 724 passed / 0 failed / 0 skipped with the snapshot built (27 Dec); ruff, mypy strict clean |
 | Deployed | No. Target `https://api.vendor.<domain>/health` |
 | Shared pages | Case study, Code Map (v9, Days 1-10), Progress Tracker -- links in `docs/PROJECT_PROGRESS.md` "Live URLs" |
 | Next ADR | 008 (questions in `docs/SPRINT_REPORT.md`; you write it, per A1 §2.1) |
@@ -40,7 +40,7 @@ Written: Tue 27 Oct 2026. Previous version (end of chat 7, Day 9 → Day 10) is 
 2. ~~Make the repo public~~ done 28 Oct. Still: decide R1/R7 in writing (ADR-008), add the About text and topics, pin the repo.
 3. Share the case-study page with "anyone with the link".
 4. Record the demo (`docs/DEMO_SCRIPT.md`).
-5. ~~Real-key runs~~ done 2 Nov: orchestrator golden (11/11 planned, 10/11 verified, $0.48; then
+5. ~~Real-key runs~~ again on 27 Dec with `orchestrator_draft/v5`: 11/11 planned, 11/11 verified, $0.47. First done 2 Nov: orchestrator golden (11/11 planned, 10/11 verified, $0.48; then
    3/3 after the last fix), model selection (8/8, reasoning 0.875), RAG quality (over the 16 answered
    of 20 questions: faithfulness 0.875, context recall 1.000), eval gate (every layer passed up to the orchestrator layer, where API
    credit ran out). Optional: rerun `scripts/run_eval_gate.py` once with credit.

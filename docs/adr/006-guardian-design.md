@@ -60,3 +60,26 @@ Implemented in `copilot.api.main` (`/ask`'s SSE stream emits a `pending_review` 
 **Limit, stated honestly.** The check still trusts the draft type the Action specialist recorded. If a draft labelled `reorder_recommendation` were later sent to a vendor, this check would not catch it. The approval gate is the control for that. An approver should treat any draft leaving the company as vendor-facing, whatever its label. This amendment narrows question 3's scope; it doesn't change the severity ordering or questions 1, 2 and 4.
 
 Tests: `tests/test_guardian.py`, the four `draft_type` tests added 2 Nov 2026.
+
+## Amendment (27 Dec 2026): who may approve, what gets approved, and what the log says
+
+**What happened.** Each part of the approval step was tested on 27 Dec 2026 with pretend Claude replies. The rule itself worked: every Action draft waits for a person. Three things around it didn't.
+
+1. **The log recorded the wrong person.** An approval row stored the role of whoever had asked, although `log_approval` said it was the approver's. No row said which key had decided.
+2. **An approver could approve their own draft.** Nothing compared the two people.
+3. **An email could skip the approval.** The rule looked only for the Action specialist, and whether that specialist runs is the planner's choice, so Claude's choice. When the drafting step wrote an email by itself, it was shown like any other answer.
+
+**Decision (proposed by Claude, approved by the user on 27 Dec 2026).**
+- An approval row names both: the approver's role and key id, and the requester's role and key id.
+- The person who asked can't approve or edit that draft. They can still reject it, because rejecting only stops something. If we know who asked but not who is approving, the answer is no.
+- `needs_approval` now says yes for every Action draft, and also for an answer that is written like a message: a "Subject:" line, or a greeting plus a sign-off. Such a message has no draft type, so it counts as vendor-facing: next to internal figures it is blocked.
+
+**What does not change.** Severity order, the other seven checks, the roles that may approve, and that an edited text goes through the Guardian again. Nothing is ever sent by the system.
+
+**Limits, stated honestly.**
+- The ids belong to API keys. One person with two keys counts as two people.
+- Recognising a message is pattern matching. An email without a subject line, greeting or sign-off isn't recognised. The drafting prompt (v5) also forbids writing one, so it needs both to fail.
+- A draft saved before this change, or made by a script without a key, has no known author. It can still be approved, and the log shows the empty requester id.
+- A held answer ("pending review") still has no screen where somebody can release it (RAID R19).
+
+Tests: `tests/test_approval_rules.py`.

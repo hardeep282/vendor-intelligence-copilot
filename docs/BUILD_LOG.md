@@ -3204,3 +3204,49 @@ test instead of a number of seconds, and each order has a test of its own. They 
 replies too, and still fail when the fix is taken out.
 
 **On your machine:** `uv run pytest -q` should say 694 passed with the snapshot built.
+
+## 2026-12-27 (evening) · Approvals name the right person, and two wording fixes
+
+**Covered:** three gaps found while testing the approval step for the interview notes, two rough edges in
+the first real answer after the merge, and outdated lines in the README. The decision is in the ADR-006
+amendment of the same date.
+
+**Approvals.** The log row now names who decided and who asked (it used to store the requester's role as if
+it were the approver's). Nobody can approve or edit a draft they asked for; rejecting it is fine. And an
+answer written like an email waits for a person even when the planner never chose the Action specialist.
+`requested_by` (the key's id) travels from `/ask` into the saved state, and `resume_approval` compares it.
+
+**Wording.** The real question "What's our blended margin?" gave the right answer (28.72%, Verified, $0.045),
+but the text said the finding was "marked partial" and should be "reconfirmed", and it mentioned "(t0)" and
+"(t1)".
+- "Partial": the Data Analyst put every assumption of the SQL step into `gaps`, and a result with a gap is
+  partial. This was noted on 2 Nov and left open. `AgentResult` has its own `assumptions` list now. Rows a
+  viewer may not see (the k = 5 rule) are still a gap, because they really are missing
+  (`TextToSqlResult.left_out`).
+- Task labels: the writer sees them in its notes. `orchestrator_draft/v5` forbids them in the answer, and
+  `without_task_labels` removes "(t0)" and "[t0, t1]" if one slips through.
+
+**README.** Test count, "LangChain" removed (the project uses LangGraph; `langchain-core` is only installed
+because LangGraph needs it), and the 17 seconds are called work time, not waiting time.
+
+**Checked:** 30 new tests in `tests/test_approval_rules.py`. 18 fail on the old code; the other 12 pin down
+what must not change. Each fix was also taken out on purpose, and a test failed every time. In the real page,
+the asker's key gets "can't approve it" and a second key can approve. Without the snapshot: 666 passed, 58
+skipped. ruff and mypy strict clean. On the laptop, with the snapshot: 724 passed.
+
+**The 11 golden questions with the real Claude and `orchestrator_draft/v5`** (laptop, 27 Dec, evening): plan
+coverage 11/11, verified 11/11, answer mentions 1/1, $0.4746 in total (2.0-8.7 cents, 4.3 on average), 66
+Claude calls, median 18.8 s of work (12.3-50.1). The first run on 2 Nov was 11/11, 10/11 and $0.48. One
+question more is within what chance can do, so this shows "not worse", not "better".
+- **The wording rules hold.** None of the 11 answers contains a task label, a specialist's internal name, or
+  a complete result called partial. Real gaps are still stated (12 months of history, no risk-tier
+  definition, portfolio figures instead of Diageo's).
+- **oq-005 was blocked, as designed.** It asks for an email to a vendor that quotes our own leakage figure
+  (`vendor_audience_violation`, ADR-006). It was also the most expensive question: 8.7 cents, 11 calls and 50
+  seconds, two rewrites included, for an answer nobody may see. A check on the plan, before any drafting,
+  could stop it for the price of the plan alone. Idea only, not built.
+- **oq-008 is still incomplete, as on 2 Nov.** It asks for the reorder point of "our top vendor". The
+  specialists start together, so the forecast can't know who that is, and it ran for the whole portfolio. The
+  answer says so. A one-way hand-off between specialists would fix it (planned for after going live).
+
+**Still open:** held answers have no release screen (RAID R19), and R17.

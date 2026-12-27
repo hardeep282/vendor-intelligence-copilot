@@ -194,8 +194,10 @@ A durable, append-only JSONL record of every Guardian decision and every approve
 independent of LangSmith on purpose (traces can be sampled/redacted/rotated, step 7; this file is
 the compliance-grade record that has to survive that). `log_decision(verdict, question=, role=)`
 writes one `"event": "guardian_decision"` row per `GuardianVerdict`; `log_approval(question=,
-role=, decision=, final_answer=)` writes one `"event": "approval_decision"` row per approve/edit/
-reject call (no `GuardianVerdict` to log there -- an edit gets its own separate `log_decision`
+approver_role=, approver_id=, requester_role=, requester_id=, decision=, final_answer=)` writes one
+`"event": "approval_decision"` row per approve/edit/reject call: who decided, and who had asked. The
+ids are API key ids, not keys. **Rows from before 27 Dec 2026 have no `requester_role`, and their
+`role` is the requester's**, because the code logged the wrong person (no `GuardianVerdict` to log there -- an edit gets its own separate `log_decision`
 row from the re-review). Both never raise into the caller: a write wrapped in `try/except OSError`
 returns `True`/`False` instead, because an audit-log write problem must not itself block an
 already-decided answer from reaching the user. `read_decisions(path)` returns `[]` for a log that
@@ -207,7 +209,7 @@ optional `review_id=` (a uuid4 string the orchestrator generates only for an ESC
 written into the row so a future reviewer can join a `pending_review` status back to its exact
 audit-log entry -- `None`/absent for every other outcome.
 **Takes in:** a `GuardianVerdict` + question/role + optional `review_id` (`log_decision`), or
-question/role/decision/final_answer (`log_approval`).
+question, approver, requester, decision and final answer (`log_approval`).
 **Gives out:** `True`/`False` per write; `list[dict]` from `read_decisions`.
 **Talks to:** `copilot.guardrails.guardian` (`GuardianVerdict`); `copilot.settings`
 (`REPO_ROOT`). Called from `copilot.agents.orchestrator._guardian_node` and `_approval_gate`.
@@ -1212,6 +1214,8 @@ here.)*
 
 **31 Oct 2026, later: `orchestrator_plan/v3`, `orchestrator_draft/v4`, `orchestrator_verify/v4`** make the level explicit: the plan must set it, the draft must not present portfolio figures as a vendor's, and the verifier fails a figure at the wrong level.
 
+**27 Dec 2026: `orchestrator_draft/v5`.** Three wording rules after a real answer: an assumption ("used table X") isn't a doubt, so the reader isn't told to double-check a correct figure; no internal names (t0, data_analyst) in the answer; and no email or letter unless the action specialist wrote it.
+
 ### `src/copilot/sql/pair_generation.py` -- `generate_candidates()`/`verify_and_filter()` *(day: 9, isNew: true)*
 Builds the fine-tuning training set: question -> SQL pairs from a small family of templates,
 filled with real vendor names and real columns, then kept only if they pass two counted filters:
@@ -1477,6 +1481,8 @@ client, the orchestrator, the API stream and the eval gate; its cost tests run t
 pretend network (`httpx2.MockTransport`). Three more from the same day: `tests/test_public_result.py`
 (looks for a marker word in the whole response body), `tests/test_time_and_spend.py` (the time limit, and
 a browser that hangs up halfway) and `tests/test_eval_gate_checks.py` (the gate can't pass when no test ran).
+`tests/test_approval_rules.py` (also 27 Dec) covers who may decide on a draft, what the log records,
+an email that nobody planned, and the wording rules that are enforced in code.
 `tests/conftest.py` (Day 7 step 6) is an autouse fixture that points every test's default
 `InputGate` spend tracking at a throwaway `tmp_path` file instead of the real repo path --
 without it, every orchestrator test that builds a plain `Orchestrator(...)` with no explicit

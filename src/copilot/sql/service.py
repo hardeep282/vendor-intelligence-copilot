@@ -49,6 +49,7 @@ class TextToSqlResult(BaseModel):
     sql: str | None = None
     rows: list[dict[str, Any]] | None = None
     assumptions: list[str] = []
+    left_out: list[str] = []  # data this role may not see, so it is missing from the figures
     abstained: bool
     abstain_reason: str | None = None
     truncated: bool = False
@@ -122,7 +123,8 @@ class TextToSqlService:
                     role=role,
                     sql=result.sql,
                     rows=rows,
-                    assumptions=[*generation.assumptions, *self._k_filter_note(result)],
+                    assumptions=generation.assumptions,
+                    left_out=self._k_filter_note(result),
                     abstained=False,
                     truncated=result.truncated,
                     self_corrections=attempt,
@@ -155,8 +157,9 @@ class TextToSqlService:
         )
 
     def _k_filter_note(self, result: ValidationResult) -> list[str]:
-        """Tell the reader when the k-threshold filter hid some vendors (8 Nov 2026). The note
-        travels as an assumption, so the Data Analyst passes it on and the answer says it."""
+        """Tell the reader when the k-threshold filter hid some vendors (8 Nov 2026). The Data
+        Analyst reports it as a gap, because those vendors really are missing, so the answer has to
+        say it."""
         if not result.applied_filters:
             return []
         k = self._policy.min_aggregation.k

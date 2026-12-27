@@ -148,6 +148,7 @@ def _sse_lines(
         question,
         role=role,
         thread_id=thread_id,
+        requested_by=key_id,
         on_spend=lambda cost_usd: budget.record(key_id, cost_usd),
     )
     try:
@@ -228,14 +229,15 @@ def approve(
     wrapper over `Orchestrator.resume_approval`, which does the actual role check and
     `Command(resume=...)` call; see that method's own docstring for why the check has to happen
     before the graph is ever touched again. `require_approver_role` already stops a non-
-    approver/admin caller before this body runs at all, so the `PermissionError` branch below is
-    belt-and-suspenders, not the primary guard.
+    approver/admin caller before this body runs at all. The `PermissionError` below is what an
+    approver gets who tries to approve a draft they asked for themselves (27 Dec 2026).
     """
     try:
         result = orchestrator.resume_approval(
             body.thread_id,
             body.decision,
             approver_role=principal.role,
+            approver_id=principal.key_id,
             edited_answer=body.edited_answer,
         )
         return public_result(result)

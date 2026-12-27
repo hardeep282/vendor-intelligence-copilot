@@ -68,23 +68,33 @@ def log_decision(
 def log_approval(
     *,
     question: str,
-    role: str,
+    approver_role: str | None,
+    approver_id: str | None,
+    requester_role: str,
+    requester_id: str | None,
     decision: str,
     final_answer: str,
     path: Path | None = None,
 ) -> bool:
     """Append one approver-decision row (Day 7 step 5: the Action-draft approve/edit/reject
-    flow). `role` here is the *approver's* role (already checked to be `approver`/`admin` by
-    `Orchestrator.resume_approval` before this is ever called), not the original requester's
-    role that `log_decision` records -- same never-raises-into-the-caller contract as
-    `log_decision`, for the same reason (an audit-write failure must not block a decision that
-    already happened).
+    flow): who decided, and who had asked. The ids are the `key_id`s of their API keys (not
+    secret; `data/auth/auth_store.json` says whose they are). They are None for a caller without a
+    key, such as a script. For "withheld" nobody decided, so the approver fields are None.
+
+    **Rows written before 27 Dec 2026 have no `requester_role`, and their `role` is the
+    REQUESTER's**, although this docstring said it was the approver's.
+
+    Same never-raises-into-the-caller contract as `log_decision`, for the same reason (an
+    audit-write failure must not block a decision that already happened).
     """
     row = {
         "ts": time.time(),
         "event": "approval_decision",
         "question": question,
-        "role": role,
+        "role": approver_role,
+        "approver_id": approver_id,
+        "requester_role": requester_role,
+        "requester_id": requester_id,
         "decision": decision,
         "final_answer": final_answer,
     }
