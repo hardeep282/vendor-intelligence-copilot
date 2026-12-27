@@ -37,7 +37,7 @@ from copilot.evals.rag_golden import load_rag_golden
 from copilot.evals.rag_quality import context_recall, faithfulness
 from copilot.guardrails.policy import load_policy
 from copilot.llm.client import LLMClient
-from copilot.llm.types import CallMetrics, LLMResult
+from copilot.llm.types import CallMetrics, LLMResult, StructuredOutputError
 from copilot.rag.chunking import chunk_corpus
 from copilot.rag.corpus import load_corpus
 from copilot.rag.corrective import CorrectiveRagService
@@ -120,7 +120,12 @@ class _CostTrackingLLMClient:
 
     def structured(self, **kwargs: Any) -> tuple[Any, CallMetrics]:
         self._check_budget()
-        value, metrics = self._llm.structured(**kwargs)
+        try:
+            value, metrics = self._llm.structured(**kwargs)
+        except StructuredOutputError as exc:
+            # No usable answer, but the replies were still billed: count them against the budget.
+            self.total_cost_usd += exc.metrics.cost_usd if exc.metrics else 0.0
+            raise
         self.total_cost_usd += metrics.cost_usd
         return value, metrics
 
@@ -307,6 +312,13 @@ def _run_orchestrator_suite(llm: Any, thresholds: dict[str, Any]) -> bool:
     mention_scores: list[float] = []
     for q in questions:
         result = orch.answer(q.question, role=q.role, thread_id=f"eval-gate-{q.id}")
+        if result.failed_step is not None:
+            # A question that never ran properly is not a low score, it's an invalid run. This
+            # used to stop the gate by crashing it; it still stops the gate, with a reason.
+            raise GateFailed(
+                f"{q.id}: the {result.failed_step} call failed ({result.error_type}), so the "
+                "orchestrator scores would be incomplete -- fix the cause and run the gate again"
+            )
         actual_agents = {r.agent for r in result.results}
         coverage_scores.append(1.0 if set(q.expected_agents) <= actual_agents else 0.0)
         verified_scores.append(1.0 if result.verified else 0.0)

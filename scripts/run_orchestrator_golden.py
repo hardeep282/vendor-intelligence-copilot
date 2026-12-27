@@ -123,6 +123,8 @@ def main() -> int:
             f"  verified={result.verified} (attempts={result.verify_attempts}) "
             f"coverage={'ok' if coverage_ok else f'MISSING {sorted(missing_agents)}'}"
         )
+        if result.failed_step is not None:
+            print(f"  FAILED: the {result.failed_step} call failed ({result.error_type})")
         if q.must_mention:
             absent = missing_mentions(result.answer, q.must_mention)
             mention_checks += 1

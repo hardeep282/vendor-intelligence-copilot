@@ -27,6 +27,11 @@ class CallMetrics(BaseModel):
     repair_attempt: int = Field(
         default=0, description="0 = no repair needed; >0 = structured() self-corrected."
     )
+    # 27 Dec 2026: a reply that doesn't fit the required shape is thrown away and asked for again,
+    # but Anthropic still charges for it. `cost_usd`, `total_latency_s` and the token counts above
+    # include those rejected replies; this is the part of `cost_usd` that went on them (0.0 when
+    # the first reply was fine).
+    rejected_cost_usd: float = 0.0
     # Day 8, Addendum A2 §1.5 (version pinning): which versioned prompts/<name>/v<N>.yaml file
     # produced this call's system/user text, if the caller loaded one via `copilot.llm.prompts`.
     # `None` for a call that built its own messages directly (no versioned prompt involved) --
@@ -58,4 +63,12 @@ class LLMCallError(RuntimeError):
 
 
 class StructuredOutputError(LLMCallError):
-    """Raised when structured() exhausts its repair retries without valid output."""
+    """Raised when structured() exhausts its repair retries without valid output.
+
+    `metrics` is what the rejected replies cost, so a caller can still count the money when there
+    is no answer to show for it. `None` when no usage could be read.
+    """
+
+    def __init__(self, message: str, metrics: CallMetrics | None = None) -> None:
+        super().__init__(message)
+        self.metrics = metrics

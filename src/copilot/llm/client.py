@@ -133,6 +133,50 @@ def _metrics_from_usage(
     )
 
 
+def _usage_of_rejected_reply(stream: Any) -> tuple[Any, str | None] | None:
+    """Token counts for a reply the SDK refused to parse, or None if they can't be read.
+
+    The SDK checks the text against `output_format` as soon as the text ends, and raises there.
+    That is one event too early: the final output token count arrives in the next event
+    (`message_delta`). The reply is already paid for, so read what is left of the raw stream to
+    get the real number. This only does bookkeeping, so it must never raise: if the rest of the
+    stream can't be read, the counts seen so far are used (input exact, output too low).
+    """
+    try:
+        usage = stream.current_message_snapshot.usage
+    except Exception:  # noqa: BLE001 -- see docstring: bookkeeping must not hide the real error
+        return None
+    stop_reason: str | None = None
+    try:
+        for event in stream._raw_stream:
+            if event.type == "message_delta":
+                usage.output_tokens = event.usage.output_tokens
+                stop_reason = event.delta.stop_reason
+    except Exception as exc:  # noqa: BLE001 -- same reason
+        log.warning("llm.structured rejected reply: output tokens may be too low (%s)", exc)
+    return usage, stop_reason
+
+
+def _add_rejected(metrics: CallMetrics, rejected: Sequence[CallMetrics]) -> CallMetrics:
+    """`metrics` with the tokens, cost and time of the rejected replies added on top."""
+    if not rejected:
+        return metrics
+    rejected_cost = sum(r.cost_usd for r in rejected)
+    return metrics.model_copy(
+        update={
+            "input_tokens": metrics.input_tokens + sum(r.input_tokens for r in rejected),
+            "output_tokens": metrics.output_tokens + sum(r.output_tokens for r in rejected),
+            "cache_write_tokens": metrics.cache_write_tokens
+            + sum(r.cache_write_tokens for r in rejected),
+            "cache_read_tokens": metrics.cache_read_tokens
+            + sum(r.cache_read_tokens for r in rejected),
+            "total_latency_s": metrics.total_latency_s + sum(r.total_latency_s for r in rejected),
+            "cost_usd": metrics.cost_usd + rejected_cost,
+            "rejected_cost_usd": rejected_cost,
+        }
+    )
+
+
 class LLMClient:
     """Thin, instrumented wrapper over `anthropic.Anthropic`. One instance per process is fine."""
 
@@ -307,7 +351,14 @@ class LLMClient:
         check but still fails *our* stricter Pydantic validators (business rules, enums with
         extra checks) -- `output_format` guarantees shape, not business-rule validity.
         `prompt_name`/`prompt_version`: see `complete()`'s docstring -- same purpose here.
+
+        The returned metrics cover every reply this call paid for, including ones rejected on the
+        way (27 Dec 2026; before that only the accepted reply was counted). When no reply is ever
+        accepted, the `StructuredOutputError` carries the same totals as `.metrics`.
         """
+        # Outside `_attempt`, so replies rejected on the primary model still count when the
+        # fallback model ends up giving the answer.
+        rejected: list[CallMetrics] = []
 
         def _attempt(call_model: str, is_fallback: bool) -> tuple[T, CallMetrics]:
             # A fallback model gets its own fresh repair loop and its own fresh conversation --
@@ -338,10 +389,31 @@ class LLMClient:
                         output_format=output_model,
                         **kwargs,
                     ) as stream:
-                        for event in stream:
-                            if ttft is None and event.type == "content_block_delta":
-                                ttft = time.perf_counter() - t0
-                        final = stream.get_final_message()
+                        try:
+                            for event in stream:
+                                if ttft is None and event.type == "content_block_delta":
+                                    ttft = time.perf_counter() - t0
+                            final = stream.get_final_message()
+                        except ValidationError:
+                            # The SDK's own shape check failed. Count what the reply cost, then
+                            # let the repair loop below handle the error exactly as before.
+                            paid = _usage_of_rejected_reply(stream)
+                            if paid is not None:
+                                rejected.append(
+                                    _metrics_from_usage(
+                                        call_model,
+                                        paid[0],
+                                        ttft,
+                                        time.perf_counter() - t0,
+                                        paid[1],
+                                        attempt_count,
+                                        _repair,
+                                        prompt_name=prompt_name,
+                                        prompt_version=prompt_version,
+                                        used_fallback_model=is_fallback,
+                                    )
+                                )
+                            raise
                     total = time.perf_counter() - t0
                     metrics = _metrics_from_usage(
                         call_model,
@@ -355,24 +427,28 @@ class LLMClient:
                         prompt_version=prompt_version,
                         used_fallback_model=is_fallback,
                     )
-                    parsed = next(
-                        (
-                            b.parsed_output
-                            for b in final.content
-                            if b.type == "text" and b.parsed_output
-                        ),
-                        None,
-                    )
-                    if parsed is None:
-                        raise StructuredOutputError(
-                            f"model did not return a parseable {output_model.__name__} "
-                            f"(stop_reason={final.stop_reason})"
+                    try:
+                        parsed = next(
+                            (
+                                b.parsed_output
+                                for b in final.content
+                                if b.type == "text" and b.parsed_output
+                            ),
+                            None,
                         )
-                    # Re-validate through our own model in case the SDK's TypeAdapter and our
-                    # model's stricter validators (if any were added later) diverge.
-                    validated = output_model.model_validate(
-                        parsed.model_dump() if isinstance(parsed, BaseModel) else parsed
-                    )
+                        if parsed is None:
+                            raise StructuredOutputError(
+                                f"model did not return a parseable {output_model.__name__} "
+                                f"(stop_reason={final.stop_reason})"
+                            )
+                        # Re-validate through our own model in case the SDK's TypeAdapter and our
+                        # model's stricter validators (if any were added later) diverge.
+                        validated = output_model.model_validate(
+                            parsed.model_dump() if isinstance(parsed, BaseModel) else parsed
+                        )
+                    except (ValidationError, StructuredOutputError):
+                        rejected.append(metrics)
+                        raise
                     log.info(
                         "llm.structured model=%s output=%s attempt=%d repair=%d ttft=%.3fs "
                         "total=%.3fs tokens_in=%d tokens_out=%d cost_usd=%.5f fallback=%s",
@@ -387,7 +463,7 @@ class LLMClient:
                         metrics.cost_usd,
                         is_fallback,
                     )
-                    return validated, metrics
+                    return validated, _add_rejected(metrics, rejected)
 
                 try:
                     return cast("tuple[T, CallMetrics]", _call())
@@ -414,7 +490,14 @@ class LLMClient:
                     ]
 
             raise StructuredOutputError(
-                f"gave up after {max_repairs} repair attempt(s) producing {output_model.__name__}"
+                f"gave up after {max_repairs} repair attempt(s) producing {output_model.__name__}",
+                metrics=(
+                    _add_rejected(rejected[-1], rejected[:-1]).model_copy(
+                        update={"rejected_cost_usd": sum(r.cost_usd for r in rejected)}
+                    )
+                    if rejected
+                    else None
+                ),
             ) from last_error
 
         return self._with_fallback(model, _attempt)

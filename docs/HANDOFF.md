@@ -17,7 +17,7 @@ Written: Tue 27 Oct 2026. Previous version (end of chat 7, Day 9 → Day 10) is 
 > `v0.2.0` pushed from my machine, or not yet -- check `git ls-remote --tags origin`). Attach
 > it with push access, clone, rebuild the snapshot (`scripts/build_snapshot.py` on the public
 > analytics repo's `Excel Analysis/Vendor_Summary.xlsx`, then
-> `copilot.data.store.build_database()`), run `uv run pytest -q` (expect 648 passed),
+> `copilot.data.store.build_database()`), run `uv run pytest -q` (expect 664 passed),
 > `uv run ruff check .`, `uv run mypy`, confirm state in five lines, then take the results I
 > paste from the real-key scripts and fill the README's pending latency/cost rows.
 > Don't re-derive decisions in `docs/adr/` (000-007) or re-explain what `docs/BUILD_LOG.md`

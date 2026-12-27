@@ -320,6 +320,10 @@ recorded trace is masked (PII/secrets redacted, a Restricted-table mention hides
 payload) before anything reaches LangSmith, with no change needed at any call site elsewhere
 in the codebase. See that module's own entry for why a plain function here, not a
 `Client(anonymizer=...)`, was the right call.
+27 Dec 2026: `structured()`'s metrics cover every reply it paid for, including ones rejected for
+not fitting the form (`CallMetrics.rejected_cost_usd` is the wasted part); when it gives up,
+`StructuredOutputError.metrics` carries the total. `_usage_of_rejected_reply` reads the token count
+the SDK hasn't delivered yet at the moment it rejects a reply.
 Day 8, Addendum A2 §1.1 "reliability layer": a new `_with_fallback()` wraps every `complete()`/
 `structured()` call — if the primary model's own `_retrying()` budget (4 attempts) is fully
 exhausted on a retryable error, and a different `fallback_model` is configured (constructor arg,
@@ -965,6 +969,12 @@ allowed for a `reorder_recommendation`) as an instruction to the model -- real e
 the Guardian (Day 7), not this prompt; `run_action()`'s `gaps` says so explicitly.
 
 ### `src/copilot/agents/orchestrator.py` -- `Orchestrator` *(day: 6, isNew: true)*
+**27 Dec 2026, when one of its own Claude calls fails for good:** `_plan` and `_draft` raise
+`StepFailed`, which `stream_answer` turns into one normal result with a fixed message
+(`FAILED_MESSAGE`, no findings in it); `_verify` lets the draft continue as unverified, so the
+Guardian holds it. Either way the money spent is recorded, and `OrchestratorResult.failed_step`/
+`error_type` say what happened. Only `AnthropicError` and `LLMCallError` are handled; anything else
+still raises.
 Typed plan -> `Send` fan-out -> join -> draft -> verify -> (finalize | revise_draft -> draft...),
 compiled as a LangGraph graph (C3/C7). `_plan` (one LLM call, `OrchestratorPlan`/`PlannedTask`)
 turns the user's question into a list of specialist tasks; `_fan_out` is a *routing function*,
@@ -1440,6 +1450,9 @@ streamed answer, a 429; then the CI jobs and the eval gate's pass marks, read fr
 One test file per module above, named `test_<module>.py` — not documented individually here since
 they mirror the module list exactly. `tests/fakes/anthropic_fakes.py` is a fake Anthropic SDK used
 so `test_llm_client.py` and others can test retry/repair/caching logic without a real API key.
+`tests/test_llm_failures.py` (27 Dec 2026) covers failed and rejected Claude calls across the
+client, the orchestrator, the API stream and the eval gate; its cost tests run the real SDK over a
+pretend network (`httpx2.MockTransport`).
 `tests/conftest.py` (Day 7 step 6) is an autouse fixture that points every test's default
 `InputGate` spend tracking at a throwaway `tmp_path` file instead of the real repo path --
 without it, every orchestrator test that builds a plain `Orchestrator(...)` with no explicit

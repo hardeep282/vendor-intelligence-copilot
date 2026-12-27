@@ -3102,3 +3102,49 @@ mypy strict clean.
 "112 stale removed" and "Collection now has 132 chunks." The search results themselves don't
 change in what they show (stale chunks were always dropped), but the 20-candidate shortlist is
 now all current chunks.
+
+## 2026-12-27 · A failed Claude call no longer kills the question, and rejected replies are counted
+
+**Covered:** two weak spots found while writing the prep pages, fixed after the go-ahead.
+
+**1. Plan, draft or verify failing for good.** The specialists already had a safety net
+(`_run_specialist` turns a crash into a "failed" result). The orchestrator's own three calls did
+not: the error went straight up, the `/ask` stream stopped without a result, and the money spent
+so far was never added to the daily cap. Now:
+- *Plan or draft fails:* the question ends with one normal result carrying a fixed message
+  (`FAILED_MESSAGE`). It holds no model text and no findings, because the Guardian hasn't seen them.
+- *Verify fails:* the draft exists but nobody checked it, so it goes on as **unverified** and the
+  Guardian holds it for review. It is not rewritten, because there is no feedback to rewrite from.
+- `OrchestratorResult` has two new fields, `failed_step` and `error_type` (the class name only,
+  never the text, which can quote a reply). Step 1.3c can log both.
+- Only "Claude gave us nothing usable" is caught (`AnthropicError`, `LLMCallError`). A bug in our
+  own code still stops the run loudly, and so does the eval gate's budget stop. The eval gate also
+  still fails outright if any orchestrator question has a `failed_step`, as it did when the error
+  crashed it.
+
+**2. Rejected replies were free in our numbers but not on the bill.** When a reply doesn't fit the
+form, `structured()` asks again, and only the second reply was counted. `CallMetrics` now covers
+every reply the call paid for, with the wasted part in `rejected_cost_usd`. If no reply is ever
+accepted, `StructuredOutputError.metrics` carries the total, so failed plans, drafts, checks and
+specialists count too, and so does the eval gate's $2 budget.
+
+**Worth knowing:** the SDK checks the reply the moment its text ends and raises there, one event
+before the final output token count arrives. So the count has to be read from the rest of the raw
+stream (`_usage_of_rejected_reply`). That uses the SDK's private `_raw_stream`; if a future version
+renames it, the helper falls back to the counts seen so far, and the real-SDK tests go red.
+
+**Checked:** 16 new tests in `tests/test_llm_failures.py`, 15 of which fail on the old code (the
+other pins down behaviour that must not change). Four run the real SDK over a pretend network,
+because the usual fakes skip the step where a bad reply is rejected. Without the snapshot: 606
+passed, 58 skipped (590 and 58 before). ruff and mypy strict clean; the eval gate's free layer
+passes. **Not checked:** a real paid run. A normal question takes the same path as before, but the
+11 golden questions have not been re-run on this change.
+
+**Still not counted:** replies lost to a network error halfway (the usage never arrives), and the
+earlier successful calls of a specialist that crashes later on.
+
+**Two new findings, both open:** RAID R16 (specialists' raw findings reach the browser even when
+the Guardian blocks or holds the answer) and a correction to R12 (the specialist time limit doesn't
+shorten the wait: with a 0.5 s limit and a 3 s job, the wait was 3.00 s).
+
+**On your machine:** `uv run pytest -q` should say 664 passed with the snapshot built.
