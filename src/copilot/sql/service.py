@@ -21,7 +21,7 @@ from anthropic.types import MessageParam
 from pydantic import BaseModel
 
 from copilot.data import store
-from copilot.evals.golden import run_rows
+from copilot.evals.golden import GoldenQuestion, run_rows
 from copilot.guardrails.canary import canary_line
 from copilot.guardrails.policy import DisclosurePolicy, Role, load_policy
 from copilot.llm.client import Effort, LLMClient
@@ -82,11 +82,17 @@ class TextToSqlService:
         self._rules = rules if rules is not None else load_rules()
 
     def answer(
-        self, question: str, role: Role = "viewer", effort: Effort | None = None
+        self,
+        question: str,
+        role: Role = "viewer",
+        effort: Effort | None = None,
+        example_pool: list[GoldenQuestion] | None = None,
     ) -> TextToSqlResult:
+        """`example_pool` is for evals only: `held_out_pool(q)` hides a question's own answer.
+        The live app leaves it out and draws on every verified pair."""
         prompt = load_prompt("text_to_sql")
         schema_card = build_schema_card(self._policy, role)
-        examples_block = format_examples(retrieve_examples(question, role))
+        examples_block = format_examples(retrieve_examples(question, role, golden=example_pool))
         system = prompt.render_system(
             role=role, schema_card=schema_card, examples_block=examples_block
         ) + canary_line("data_analyst")

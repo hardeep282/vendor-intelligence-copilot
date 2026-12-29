@@ -3250,3 +3250,27 @@ question more is within what chance can do, so this shows "not worse", not "bett
   answer says so. A one-way hand-off between specialists would fix it (planned for after going live).
 
 **Still open:** held answers have no release screen (RAID R19), and R17.
+
+## 2026-12-30 · The text-to-SQL score stops showing Claude the answers
+
+**Covered:** the published execution accuracy (0.913, 2 Nov) was measured with an open book, and one question
+could never be right. Both are fixed in the scoring. The app itself behaves exactly as before.
+
+- **Answers were shown.** `retrieve_examples` puts the 3 most similar golden questions, with their verified
+  SQL, in the prompt. For a real user that is the point. In the test, the question asked is itself in the
+  golden set, so 33 of 46 questions got their own answer back. The same leak was fixed in the fine-tuning
+  comparison on 25 Oct (`few_shot_pool`), but not here.
+- **A twin, too.** gq-046 is worded differently from gq-010 and has the same SQL. Hiding a question by its
+  wording would have missed it, so `held_out_pool` also hides any example with the same query. That makes 34.
+- **An impossible question.** gq-027 asks why freight is taken once per vendor. The answer is in the
+  documents and it has no SQL, so the score counted it as wrong every time. `sql_exam` leaves it out: 45
+  questions. Found because a pretend Claude that returns every verified query scored 45 of 46.
+- **New:** `scripts/run_sql_accuracy.py` runs only this test (the gate runs four). It has a free `--dry-run`,
+  stops by itself at $0.75, and saves after every question, so running out of credit no longer wastes what
+  was already paid. It prints the likely range, because 45 questions is a small exam.
+
+**Checked:** 59 new tests in `tests/test_sql_accuracy.py`. Each protection was taken out on purpose, and a test
+failed every time. With the snapshot: 783 passed. Without it: 724 passed, 59 skipped. ruff and mypy strict clean.
+
+**Not known yet:** the honest score. It needs a real run with a real key, about $0.45. Until then 0.913 should be
+read as "with the answers on the page for most questions".

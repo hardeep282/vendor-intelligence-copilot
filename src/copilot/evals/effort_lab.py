@@ -23,6 +23,7 @@ from copilot.evals.evaluators import execution_accuracy, leakage_free
 from copilot.evals.golden import GoldenQuestion
 from copilot.guardrails.policy import DisclosurePolicy
 from copilot.llm.client import Effort
+from copilot.sql.examples import held_out_pool
 from copilot.sql.service import TextToSqlService
 from copilot.sql.validator import SqlRules
 
@@ -87,7 +88,9 @@ def run_effort_lab(
     for effort in efforts:
         for q in questions:
             for repeat in range(repeats):
-                result = service.answer(q.question, role=q.role, effort=effort)
+                result = service.answer(
+                    q.question, role=q.role, effort=effort, example_pool=held_out_pool(q)
+                )
                 acc = execution_accuracy(result, q)
                 leak = leakage_free(result, q, policy, rules)
                 records.append(

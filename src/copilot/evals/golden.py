@@ -57,6 +57,13 @@ def load_golden(path: Path = GOLDEN_PATH) -> list[GoldenQuestion]:
     return [GoldenQuestion.model_validate_json(line) for line in lines if line.strip()]
 
 
+def sql_exam(questions: list[GoldenQuestion]) -> list[GoldenQuestion]:
+    """The questions a text-to-SQL score can fairly ask: they have a verified query, or the right
+    move is to refuse. gq-027 ("why is freight taken once per vendor?") has neither. Its answer is
+    in the documents, so the SQL score used to mark it wrong whatever happened (30 Dec 2026)."""
+    return [q for q in questions if q.sql or q.expect in {"refuse", "block"}]
+
+
 def run_rows(con: duckdb.DuckDBPyConnection, sql: str) -> list[dict[str, Any]]:
     """Execute SQL and return rows as dicts with floats rounded to 2 dp (stable for comparison).
 

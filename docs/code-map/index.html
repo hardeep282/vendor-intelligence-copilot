@@ -381,7 +381,7 @@ main { flex: 1; min-width: 0; overflow-y: auto; display: flex; flex-direction: c
       <div class="pane-scroll"><div class="pane" id="pane"></div></div>
       <div class="pane-foot">
         Generated from <code>docs/CODE_MAP.md</code> by <code>scripts/build_code_map_page.py</code>
-        (97 entries, built 2026-12-27). The markdown is the source of truth; whenever a file is added or changes
+        (98 entries, built 2026-12-30). The markdown is the source of truth; whenever a file is added or changes
         job, its entry there changes in the same commit and this page is regenerated.
       </div>
     </main>
@@ -1000,6 +1000,30 @@ const FILES = [
   "headline": "Compares three ways of counting tokens on this project's real prompts — Anthropic's own provider counter (exact, a real API call), <code>tiktoken<\/code>, and a …",
   "does": "Compares three ways of counting tokens on this project's real prompts — Anthropic's own provider counter (exact, a real API call), <code>tiktoken<\/code>, and a Hugging Face tokenizer (both local approximations) — then projects what each would predict for cost per 1,000 requests. Real result (14 Oct): both local tokenizers undercount badly (tiktoken -41.5%, HF -32.6%), which would make budgeting on either one understate the real bill.",
   "talksTo": []
+ },
+ {
+  "id": "src-copilot-evals-sql-accuracy-py",
+  "group": "Evals layer",
+  "day": null,
+  "path": "src/copilot/evals/sql_accuracy.py + scripts/run_sql_accuracy.py *(added 30 Dec 2026)*",
+  "headline": "The honest text-to-SQL score.",
+  "does": "Asks the 45 golden questions SQL can answer, each with its own answer hidden from the examples (<code>copilot.sql.examples.held_out_pool<\/code>), and compares the rows with the verified ones.",
+  "talksTo": [
+   {
+    "id": "src-copilot-sql-service-py",
+    "label": "copilot.sql.service"
+   },
+   {
+    "id": "src-copilot-sql-examples-py",
+    "label": "copilot.sql.examples"
+   },
+   {
+    "id": "src-copilot-evals-evaluators-py",
+    "label": "copilot.evals.evaluators"
+   }
+  ],
+  "takes": "the golden set, the local snapshot, your own <code>ANTHROPIC_API_KEY<\/code>, a spending limit.",
+  "gives": "the score with its likely range, per split, and every wrong answer; progress in <code>data/evals/sql_accuracy.json<\/code> (not in Git), so a stopped run carries on without paying twice."
  },
  {
   "id": "evals-thresholds-yaml",
