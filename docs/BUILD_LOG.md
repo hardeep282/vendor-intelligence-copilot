@@ -3250,3 +3250,43 @@ question more is within what chance can do, so this shows "not worse", not "bett
   answer says so. A one-way hand-off between specialists would fix it (planned for after going live).
 
 **Still open:** held answers have no release screen (RAID R19), and R17.
+
+## 2026-12-30 · The text-to-SQL score stops showing Claude the answers
+
+**Covered:** the published execution accuracy (0.913, 2 Nov) was measured with an open book, and one question
+could never be right. Both are fixed in the scoring. The app itself behaves exactly as before.
+
+- **Answers were shown.** `retrieve_examples` puts the 3 most similar golden questions, with their verified
+  SQL, in the prompt. For a real user that is the point. In the test, the question asked is itself in the
+  golden set, so 33 of 46 questions got their own answer back. The same leak was fixed in the fine-tuning
+  comparison on 25 Oct (`few_shot_pool`), but not here.
+- **A twin, too.** gq-046 is worded differently from gq-010 and has the same SQL. Hiding a question by its
+  wording would have missed it, so `held_out_pool` also hides any example with the same query. That makes 34.
+- **An impossible question.** gq-027 asks why freight is taken once per vendor. The answer is in the
+  documents and it has no SQL, so the score counted it as wrong every time. `sql_exam` leaves it out: 45
+  questions. Found because a pretend Claude that returns every verified query scored 45 of 46.
+- **New:** `scripts/run_sql_accuracy.py` runs only this test (the gate runs four). It has a free `--dry-run`,
+  stops by itself at $0.75, and saves after every question, so running out of credit no longer wastes what
+  was already paid. It prints the likely range, because 45 questions is a small exam.
+
+**Checked:** 59 new tests in `tests/test_sql_accuracy.py`. Each protection was taken out on purpose, and a test
+failed every time. With the snapshot: 783 passed. Without it: 724 passed, 59 skipped. ruff and mypy strict clean.
+
+**The honest score, real run on the laptop, 30 Dec 2026: 28 of 45, 0.622** (likely range 0.48-0.75), $0.3825,
+2.4 seconds a question on average, 2 queries sent back for a fix. All 45 answers are in
+`evals/results/sql_accuracy_2026-12-30.json`.
+- **Below our own bar of 0.85.** The bar stays where it is. Lowering it to pass would be the same mistake again.
+- **How much the open book helped.** On the 34 questions whose answer used to be shown, it now gets 19 right.
+  The old run had 4 wrong out of 46 and gq-027 was one of them, so at least 31 of those 34 were right then.
+- **Split by skill:** writing a query 21 of 38; refusing what it should 7 of 7; no unsafe query 45 of 45.
+- **The 17 misses, read one by one** (by Claude, after seeing the results, so this explains the score and does
+  not replace it):
+  - 5 really wrong: gq-004, gq-011, gq-017 and gq-032 guessed a stored value ('Diageo', '80%', 'DIAGEO',
+    'Tier 1') and found nothing; gq-025 gave the two months instead of the growth. New RAID item R21.
+  - 8 had the right information in another shape: gq-001 (also listed Diageo's second company), gq-005, gq-008
+    (both parts, no total), gq-019, gq-022 (rounded to whole dollars), gq-026, gq-030, gq-033.
+  - 2 too careful: gq-041 and gq-043 said the data is 2024 only, but didn't give the 2024 figure.
+  - 2 unfair questions: gq-029 is a definition, and the answer key of gq-028 uses a vendor the question never
+    names.
+- **The answer key was not changed after seeing the results.** Fixing it now would raise the score for the wrong
+  reason. If it's ever improved, that is a new version of the golden set and a new run.

@@ -7,7 +7,7 @@ records. Built on my [Beverage Distribution analytics
 project](https://github.com/hardeep282/Commercial-Analytics---Beverage-Distribution-Project---Vendor-and-Stock-Analysis)
 (SQL medallion, forecasting, ML, Power BI).
 
-**724 automated tests · 23/23 privacy attacks blocked · SKU risk model F1 0.92 · hybrid retrieval
+**783 automated tests · 23/23 privacy attacks blocked · SKU risk model F1 0.92 · hybrid retrieval
 recall@5 0.80 · CI evaluation gate**
 
 **Case study:** [interactive agent graph, measured results, and the bugs I found before trusting
@@ -103,7 +103,7 @@ explicitly marked as not done — nothing below is invented. Full detail: `docs/
 
 | Area | Result |
 |---|---|
-| Test suite | **724 passed, 0 failed** (`uv run pytest -q`, re-verified 27 Dec 2026), ruff/mypy strict clean. 58 of these need the local snapshot and skip without it: build it with `scripts/build_snapshot.py` + `copilot.data.store.build_database()` |
+| Test suite | **783 passed, 0 failed** (`uv run pytest -q`, re-verified 30 Dec 2026), ruff/mypy strict clean. 59 of these need the local snapshot and skip without it: build it with `scripts/build_snapshot.py` + `copilot.data.store.build_database()` |
 | Real SQL Server snapshot | 126 vendors, $451.62M revenue (all rows) / $450.9M (cleaned base), spot-checked against two canonical figures (DIAGEO $68,739,834.97 revenue; Martignetti 31.98% blended margin) |
 | Golden evaluation set | 46 questions (27 dev / 16 test / 3 adversarial), including the 6 text-to-SQL trap questions (semantic traps, coverage gaps) added in v2 (v1 had 40) |
 | SQL validator | 39/39 unit tests, 0 false positives across 33 real golden queries; catches AVG-over-margin, fan-out joins, cross-vendor count additions, unbounded cross joins (DoS) |
@@ -114,17 +114,18 @@ explicitly marked as not done — nothing below is invented. Full detail: `docs/
 | SKU risk classifier, real `vw_PortfolioHealth` (n=10,495) | RF 0.997→0.952 acc / 0.994→0.919 F1, XGBoost 0.999→0.971 acc / 0.999→0.953 F1 (leaky → leakage-safe); top SHAP driver after the fix: `StockTurnover` (0.2809) |
 | Forecast tool, real portfolio backtest | ETS WAPE 0.1153 ≈ naive WAPE 0.1153 (AutoETS's trend reduces to ~none on this series — naive wins the tiebreak honestly, matches the analytics repo's own 11.8% baseline) |
 | Tokenization lab (provider vs. local tokenizers) | provider avg 1889.2 tok; tiktoken underestimates cost by 41.5%, HF `gpt2` by 32.6% — using a local tokenizer alone would misbudget real spend by a third to over 40% |
-| Effort lab (`effort` sweep, this model generation has no `temperature` param — see `docs/adr/005`) | 2 real runs, $0.114 / $0.119, exec_acc 0.67 both times; found and fixed a real scoring bug (column-alias mismatch), not a model problem |
+| Effort lab (`effort` sweep, this model generation has no `temperature` param — see `docs/adr/005`) | 2 real runs, $0.114 / $0.119, exec_acc 0.67 both times (3 questions, one of them open-book at the time); found and fixed a real scoring bug (column-alias mismatch), not a model problem |
 | QLoRA fine-tune, text-to-SQL (**benchmarked, not deployed**) | n=60 held-out: QLoRA 1.0 execution accuracy / 1.0 executable rate vs. base zero-shot 0.017/0.25 and base few-shot 0.1/0.333; mean latency 4.42s, between zero-shot (6.76s) and few-shot (3.83s), single-example and unbatched — see Limitations for the scope of this claim |
 | MCP server | Vendor Analytics tools exposed read-only via MCP, exercised against the real snapshot (sprint's "never cut" item) |
 | Multi-agent orchestrator, 11 multi-hop questions (real API, 27 Dec 2026) | planned the right specialists 11/11, Verifier passed 11/11, ranking question named the right top vendors 1/1; **$0.47 total** (2.0-8.7 cents per question), median 19 s of work per question (12-50 s, all steps added up; see Latency). One of the 11 answers was blocked, as designed: a vendor email that would have quoted one of our internal figures. One answer (oq-008) is honest but incomplete: specialists start together, so a reorder point for "our top vendor" can't wait for the answer to who that is. The first full run (2 Nov 2026) passed 10/11 for $0.48; the one escalation there was correct, because the answer invented a link the docs didn't support. One run of 11 questions is a check, not a statistic |
 | Model Selection Agent (real API, 8 scenarios) | task type 8/8, model family 8/8, reasoning grounded 0.875 (and 0.750 in the gate run an hour later: the LLM judge's own run-to-run spread) |
 | RAG answer quality (real API, 20 questions) | over the 16 answered questions (4 abstained): context recall 1.000, faithfulness 0.875. All 4 abstentions and both unfaithful answers are lookups in the 10 **synthetic** vendor contracts; methodology and definition questions scored 1.0 |
-| CI eval gate | deterministic layer PASS in every environment (724 tests, 58 of which skip without the data snapshot); `llm_judged` layer correctly SKIPs without a key rather than fabricating a pass; verified to also fail (exit 1) on an injected regression. Real run on my machine, 2 Nov 2026: text-to-SQL execution accuracy 0.913 (min 0.85), leakage-free 1.000, RAG faithfulness 0.889 / context recall 0.889 (answered questions only), model selection 1.000 / 0.750 (min 0.75: on the line). The orchestrator layer didn't run: the API account ran out of credit mid-gate, so its numbers come from the separate run above |
+| **Text-to-SQL accuracy** (real API, 30 Dec 2026, own answers hidden) | **28 of 45, 0.622** (likely range 0.48-0.75), below our own 0.85 bar. Writing a query: 21 of 38. Refusing what it should: 7 of 7. No unsafe query ran: 45 of 45. $0.38. This **replaces the 0.913 of 2 Nov 2026**, which was partly open-book: 34 of the 46 questions had their own answer among the examples in the prompt. Marking is strict (an extra column fails). Reading the 17 misses by hand: 8 had the right information in another shape, 5 were really wrong, 2 were too careful, and 2 are unfair questions. Every answer: [`evals/results/sql_accuracy_2026-12-30.json`](evals/results/sql_accuracy_2026-12-30.json) |
+| CI eval gate | deterministic layer PASS in every environment (783 tests, 59 of which skip without the data snapshot); `llm_judged` layer correctly SKIPs without a key rather than fabricating a pass; verified to also fail (exit 1) on an injected regression. Real run on my machine, 2 Nov 2026: leakage-free 1.000, RAG faithfulness 0.889 / context recall 0.889 (answered questions only), model selection 1.000 / 0.750 (min 0.75: on the line). The orchestrator layer didn't run: the API account ran out of credit mid-gate, so its numbers come from the separate run above |
 
 **Cost per query:** one real end-to-end `InsightService` call cost **$0.01127** (7.31s, 1
 attempt). The fine-tuning benchmark's 180 held-out generations cost under $1 total. Every
-deterministic layer (Guardian, input gate, SQL validator, trace masking, the 724-test suite)
+deterministic layer (Guardian, input gate, SQL validator, trace masking, the 783-test suite)
 costs $0 — no LLM call in any of it. A full multi-agent question (Orchestrator + specialists +
 Verifier) cost 2.0-8.7 cents in the real 11-question run of 27 Dec 2026, $0.47 for all 11.
 
@@ -157,6 +158,11 @@ at minimum-viable depth. What's explicitly not done yet, by design (nothing here
 - **Not deployed.** No live URL. AWS account, domain and GitHub Actions deploy variables are
   still pending on my side — the app runs and is fully tested locally
   (`uv run uvicorn copilot.api.main:app`).
+- **Text-to-SQL misses more than it should on questions it has no example for.** 0.622 on the honest
+  test. Four of the five really wrong answers have one cause: the prompt lists column names but not the
+  values stored in them, so Claude guesses the exact text (`'Diageo'` instead of
+  `'DIAGEO NORTH AMERICA INC'`, `'80%'` instead of `'Top 80% Revenue Band'`) and the query finds nothing.
+  Next step, not built: put the allowed values in the prompt and look vendor names up first (R21).
 - **QLoRA fine-tune is benchmarked, not deployed.** ADR-007 adopts it *conditionally*: the 1.0
   accuracy is proven only within `sql_pairs_v2`'s fixed question-template family, not general
   text-to-SQL accuracy (`docs/RAID.md` R13). It has not replaced the frontier-API call in

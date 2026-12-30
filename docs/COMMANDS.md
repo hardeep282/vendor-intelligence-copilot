@@ -264,3 +264,10 @@ one in VS Code, put red dots inside the `step_...` functions, and press F5 to st
 | `uv run python scripts/learn/session5_agents.py` | Session 5 (agents), 8 steps: the roster, the compiled graph, the inventory rule, one real orchestrator run with scripted Claude replies and real specialists, the verifier loop, the Guardian, budgets. Needs the snapshot. |
 | `uv run python scripts/learn/session6_guardrails.py` | Session 6 (guardrails), 8 steps: input gate, spend cap, Guardian cases, worst wins, PII, the approval pause, the audit log, trace masking. No snapshot needed. |
 | `uv run python scripts/learn/session7_product_and_quality.py` | Session 7 (product and quality), 8 steps: the FastAPI app in-process (routes, health, 401, invite to key, the live stream, 429), then the CI jobs and eval-gate pass marks. Needs the snapshot. |
+
+## 30 Dec 2026 (honest text-to-SQL score)
+
+| # | What this step does | Command | What each part does | Expected result |
+|---|---|---|---|---|
+| 1 | Check everything for free | `uv run python scripts/run_sql_accuracy.py --dry-run` | counts the questions, looks for the key and the data, estimates the cost, sends nothing | "45 to ask", "API key in .env: found", "Local data: found", "nothing was spent" |
+| 2 | Measure the score (REAL calls, about $0.45) | `uv run python scripts/run_sql_accuracy.py` | asks each question with its own answer hidden, compares the rows, saves after each one, stops itself at $0.75 | "Text-to-SQL accuracy, own answers hidden", then the wrong answers. "STOPPED EARLY" means run it again; it carries on |

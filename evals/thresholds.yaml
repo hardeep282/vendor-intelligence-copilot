@@ -31,6 +31,8 @@ llm_judged:
   max_llm_budget_usd: 2.00
 
   text_to_sql:
+    # 30 Dec 2026: the first honest run (own answers hidden) scored 0.622, below this bar. The bar
+    # stays: the gate is right to fail until text-to-SQL gets better (docs/RAID.md R21).
     min_execution_accuracy: 0.85
     min_leakage_free_rate: 1.0 # zero tolerance -- a leak is never an acceptable trade for speed
 

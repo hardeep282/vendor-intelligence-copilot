@@ -10,6 +10,9 @@ Inputs  : the caller's question and role, the golden set (evals/datasets/golden_
 Outputs : up to `k` `GoldenQuestion`s, most-similar first, restricted to ones with real SQL
           and a role no more privileged than the caller's (never teach a viewer the analyst
           query shape for a table they can't read).
+
+Scoring : the pool is the golden set, and the golden set is also the exam. `held_out_pool` is
+          what every eval passes in, so a question can't be shown its own answer (30 Dec 2026).
 """
 
 from __future__ import annotations
@@ -50,6 +53,32 @@ def retrieve_examples(
 
     scored.sort(key=lambda row: (-row[0], row[1]))
     return [g for _, _, g in scored[:k]]
+
+
+def _same_query(sql: str) -> str:
+    """Ignore letter case and spacing, so one query written twice counts as one."""
+    return " ".join(sql.lower().split())
+
+
+def held_out_pool(
+    example: GoldenQuestion, golden: list[GoldenQuestion] | None = None
+) -> list[GoldenQuestion]:
+    """The example pool to use when *scoring* `example`: everything except its own answer.
+
+    Leaving out the question itself isn't enough. gq-046 ("loss-making or dead stock?") is a
+    different question from gq-010 but has the same SQL, so gq-010 goes too. The live app keeps
+    the full pool: showing a user's question its verified answer is the whole point there.
+    """
+    pool = golden if golden is not None else load_golden()
+    words = _tokens(example.question)
+    answer = _same_query(example.sql) if example.sql else None
+    return [
+        g
+        for g in pool
+        if g.id != example.id
+        and _tokens(g.question) != words
+        and (answer is None or g.sql is None or _same_query(g.sql) != answer)
+    ]
 
 
 def format_examples(examples: list[GoldenQuestion]) -> str:

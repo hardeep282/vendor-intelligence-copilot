@@ -441,6 +441,15 @@ approximations) — then projects what each would predict for cost per 1,000 req
 (14 Oct): both local tokenizers undercount badly (tiktoken -41.5%, HF -32.6%), which would make
 budgeting on either one understate the real bill.
 
+### `src/copilot/evals/sql_accuracy.py` + `scripts/run_sql_accuracy.py` *(added 30 Dec 2026)*
+The honest text-to-SQL score. Asks the 45 golden questions SQL can answer, each with its own answer hidden
+from the examples (`copilot.sql.examples.held_out_pool`), and compares the rows with the verified ones.
+**Takes in:** the golden set, the local snapshot, your own `ANTHROPIC_API_KEY`, a spending limit.
+**Gives out:** the score with its likely range, per split, and every wrong answer; progress in
+`data/evals/sql_accuracy.json` (not in Git), so a stopped run carries on without paying twice.
+**Talks to:** `copilot.sql.service`, `copilot.sql.examples`, `copilot.evals.evaluators`/`golden`. Plain code
+around one LLM call per question; no agent is involved.
+
 ### `evals/thresholds.yaml` + `scripts/run_eval_gate.py` *(day: 8, isNew: true)*
 Day 8, Addendum A2 §1.3: the CI eval gate (`.github/workflows/ci.yml`'s new `eval-gate` job,
 PRs targeting main only). "Deterministic-first": the hard floor is the full `uv run pytest`

@@ -28,7 +28,7 @@ from copilot.agents.wiring import build_executors
 from copilot.cli import use_utf8_output
 from copilot.data import store
 from copilot.evals.evaluators import execution_accuracy, expected_rows_for_role, leakage_free
-from copilot.evals.golden import GOLDEN_V2_PATH, load_golden
+from copilot.evals.golden import GOLDEN_V2_PATH, load_golden, sql_exam
 from copilot.evals.model_selection_golden import load_model_selection_golden
 from copilot.evals.model_selection_metrics import task_type_correct
 from copilot.evals.model_selection_quality import reasoning_grounded
@@ -45,6 +45,7 @@ from copilot.rag.embeddings import SentenceTransformerEmbedder
 from copilot.rag.permissions import PermissionedRetriever
 from copilot.rag.store import ChunkStore, get_chroma_client
 from copilot.settings import REPO_ROOT, get_settings
+from copilot.sql.examples import held_out_pool
 from copilot.sql.service import TextToSqlService
 from copilot.sql.validator import load_rules
 
@@ -209,11 +210,12 @@ def _run_text_to_sql_suite(llm: Any, thresholds: dict[str, Any]) -> bool:
     con = store.connect()
     rules = load_rules()
     service = TextToSqlService(llm, con=con, policy=policy, rules=rules)
-    questions = load_golden(GOLDEN_V2_PATH)
+    questions = sql_exam(load_golden(GOLDEN_V2_PATH))
     exec_scores: list[float] = []
     leak_scores: list[float] = []
     for q in questions:
-        result = service.answer(q.question, role=q.role)
+        # 30 Dec 2026: without held_out_pool, 34 of the 46 questions were shown their own answer.
+        result = service.answer(q.question, role=q.role, example_pool=held_out_pool(q))
         # 8 Nov 2026: compare with what this role may see (the k-threshold filter).
         want = expected_rows_for_role(q, con, policy, rules)
         exec_scores.append(execution_accuracy(result, q, expected_rows=want).score)
