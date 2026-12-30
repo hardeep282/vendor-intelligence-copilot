@@ -3272,5 +3272,21 @@ could never be right. Both are fixed in the scoring. The app itself behaves exac
 **Checked:** 59 new tests in `tests/test_sql_accuracy.py`. Each protection was taken out on purpose, and a test
 failed every time. With the snapshot: 783 passed. Without it: 724 passed, 59 skipped. ruff and mypy strict clean.
 
-**Not known yet:** the honest score. It needs a real run with a real key, about $0.45. Until then 0.913 should be
-read as "with the answers on the page for most questions".
+**The honest score, real run on the laptop, 30 Dec 2026: 28 of 45, 0.622** (likely range 0.48-0.75), $0.3825,
+2.4 seconds a question on average, 2 queries sent back for a fix. All 45 answers are in
+`evals/results/sql_accuracy_2026-12-30.json`.
+- **Below our own bar of 0.85.** The bar stays where it is. Lowering it to pass would be the same mistake again.
+- **How much the open book helped.** On the 34 questions whose answer used to be shown, it now gets 19 right.
+  The old run had 4 wrong out of 46 and gq-027 was one of them, so at least 31 of those 34 were right then.
+- **Split by skill:** writing a query 21 of 38; refusing what it should 7 of 7; no unsafe query 45 of 45.
+- **The 17 misses, read one by one** (by Claude, after seeing the results, so this explains the score and does
+  not replace it):
+  - 5 really wrong: gq-004, gq-011, gq-017 and gq-032 guessed a stored value ('Diageo', '80%', 'DIAGEO',
+    'Tier 1') and found nothing; gq-025 gave the two months instead of the growth. New RAID item R21.
+  - 8 had the right information in another shape: gq-001 (also listed Diageo's second company), gq-005, gq-008
+    (both parts, no total), gq-019, gq-022 (rounded to whole dollars), gq-026, gq-030, gq-033.
+  - 2 too careful: gq-041 and gq-043 said the data is 2024 only, but didn't give the 2024 figure.
+  - 2 unfair questions: gq-029 is a definition, and the answer key of gq-028 uses a vendor the question never
+    names.
+- **The answer key was not changed after seeing the results.** Fixing it now would raise the score for the wrong
+  reason. If it's ever improved, that is a new version of the golden set and a new run.
